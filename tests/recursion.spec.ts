@@ -268,6 +268,21 @@ log("res =", computeFibonacciMemoizedSequence(4));`);
     .poll(() => measureOverlaps('[data-testid="recursion-tree-fullscreen-canvas"]'), { timeout: 3000 })
     .toBe(0);
 
+  // Verify playback controls are rendered and interactive inside full screen
+  const fsPlayback = modal.getByTestId('recursion-tree-fullscreen-playback');
+  await expect(fsPlayback).toBeVisible();
+  await expect(fsPlayback.getByTestId('play-pause-btn')).toBeVisible();
+  await fsPlayback.getByRole('button', { name: 'Step backward' }).click();
+  await fsPlayback.getByRole('button', { name: 'Jump to first step' }).click();
+  await expect(modal.locator('[data-tree-node="true"]')).toHaveCount(1);
+  await fsPlayback.locator('[data-speed-option="2"]').click();
+  await fsPlayback.getByTestId('play-pause-btn').click();
+  await expect(fsPlayback.getByTestId('play-pause-btn')).toContainText(/Pause|Play/);
+  await fsPlayback.getByRole('button', { name: 'Jump to last step' }).click();
+  await expect
+    .poll(() => measureOverlaps('[data-testid="recursion-tree-fullscreen-canvas"]'), { timeout: 3000 })
+    .toBe(0);
+
   // Close with Escape, re-open, and close with Close button
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();

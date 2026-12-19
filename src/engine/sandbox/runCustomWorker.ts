@@ -41,6 +41,8 @@ export function runCustomTraceInWorker(
 
   return new Promise((resolve) => {
     const requestId = ++seq;
+    const isColdWorkerBoot = !sharedWorker;
+    const effectiveTimeoutMs = isColdWorkerBoot ? Math.max(timeoutMs, 6000) : timeoutMs;
     const worker = getOrCreateWorker();
     let settled = false;
 
@@ -83,9 +85,9 @@ export function runCustomTraceInWorker(
         stringSnapshots: [],
         visualHistory: { arrays: {}, strings: {}, matrices: {}, maps: {} },
         stepPointers: {},
-        error: `Execution timed out after ${timeoutMs}ms (infinite loop protection).`,
+        error: `Execution timed out after ${effectiveTimeoutMs}ms (infinite loop protection).`,
       });
-    }, timeoutMs);
+    }, effectiveTimeoutMs);
 
     activeCancel = cancelSuperseded;
 

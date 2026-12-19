@@ -23,7 +23,7 @@ const TONE_COLOR: Record<string, string> = {
   pruned: 'text-[var(--dsa-pruned)]',
 };
 
-interface PlaybackDockProps {
+export interface PlaybackDockProps {
   metrics: GenericTraceMetrics;
   stepIndex: number;
   totalSteps: number;

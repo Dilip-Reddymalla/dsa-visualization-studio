@@ -8,7 +8,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { PlaybackDock } from '@/components/playback/PlaybackDock';
+import { PlaybackDock, type PlaybackDockProps } from '@/components/playback/PlaybackDock';
 import { CallStackPanel } from '@/components/recursion/CallStackPanel';
 import { CodeStepsPanel } from '@/components/recursion/CodeStepsPanel';
 import { RecursionTreeCanvas } from '@/components/recursion/RecursionTreeCanvas';
@@ -213,6 +213,51 @@ export function CustomSandboxWorkspace() {
     activeVisuals.maps.length > 0;
   const isSmallCallTree = Boolean(hasVisualStage && nodeCount <= 3);
 
+  const playbackProps: PlaybackDockProps | undefined = currentStep
+    ? {
+        metrics: {
+          items: [
+            { label: 'Calls', value: currentStep.metrics.totalCalls, tone: 'active' },
+            { label: 'Peak Depth', value: currentStep.metrics.peakDepth, tone: 'memo' },
+            { label: 'Returns', value: currentStep.metrics.returnsCount, tone: 'returned' },
+          ],
+        },
+        stepIndex,
+        totalSteps: result.steps.length,
+        isPlaying,
+        speed,
+        onTogglePlay: () => {
+          if (!isPlaying && stepIndex >= result.steps.length - 1) {
+            setStepIndex(0);
+            setIsPlaying(true);
+          } else {
+            setIsPlaying((p) => !p);
+          }
+        },
+        onStepBackward: () => {
+          setIsPlaying(false);
+          setStepIndex((i) => Math.max(0, i - 1));
+        },
+        onStepForward: () => {
+          setIsPlaying(false);
+          setStepIndex((i) => Math.min(result.steps.length - 1, i + 1));
+        },
+        onJumpStart: () => {
+          setIsPlaying(false);
+          setStepIndex(0);
+        },
+        onJumpEnd: () => {
+          setIsPlaying(false);
+          setStepIndex(Math.max(0, result.steps.length - 1));
+        },
+        onSeek: (idx) => {
+          setIsPlaying(false);
+          setStepIndex(idx);
+        },
+        onSpeedChange: setSpeed,
+      }
+    : undefined;
+
   return (
     <div
       data-testid="custom-sandbox-workspace"
@@ -319,6 +364,7 @@ export function CustomSandboxWorkspace() {
                     setIsPlaying(false);
                   }
                 }}
+                playback={playbackProps}
               />
             ) : (
               <div className="flex h-full items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-xs text-[var(--muted-foreground)]">
@@ -450,50 +496,9 @@ export function CustomSandboxWorkspace() {
       </div>
 
       {/* Sticky Playback Dock on desktop, natural flow on mobile */}
-      {currentStep && (
+      {playbackProps && (
         <div className="lg:sticky lg:bottom-3 z-30">
-          <PlaybackDock
-            metrics={{
-              items: [
-                { label: 'Calls', value: currentStep.metrics.totalCalls, tone: 'active' },
-                { label: 'Peak Depth', value: currentStep.metrics.peakDepth, tone: 'memo' },
-                { label: 'Returns', value: currentStep.metrics.returnsCount, tone: 'returned' },
-              ],
-            }}
-            stepIndex={stepIndex}
-            totalSteps={result.steps.length}
-            isPlaying={isPlaying}
-            speed={speed}
-            onTogglePlay={() => {
-              if (!isPlaying && stepIndex >= result.steps.length - 1) {
-                setStepIndex(0);
-                setIsPlaying(true);
-              } else {
-                setIsPlaying((p) => !p);
-              }
-            }}
-            onStepBackward={() => {
-              setIsPlaying(false);
-              setStepIndex((i) => Math.max(0, i - 1));
-            }}
-            onStepForward={() => {
-              setIsPlaying(false);
-              setStepIndex((i) => Math.min(result.steps.length - 1, i + 1));
-            }}
-            onJumpStart={() => {
-              setIsPlaying(false);
-              setStepIndex(0);
-            }}
-            onJumpEnd={() => {
-              setIsPlaying(false);
-              setStepIndex(Math.max(0, result.steps.length - 1));
-            }}
-            onSeek={(idx) => {
-              setIsPlaying(false);
-              setStepIndex(idx);
-            }}
-            onSpeedChange={setSpeed}
-          />
+          <PlaybackDock {...playbackProps} />
         </div>
       )}
     </div>

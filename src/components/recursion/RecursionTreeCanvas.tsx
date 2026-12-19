@@ -12,6 +12,10 @@ import {
   Scan,
   X,
 } from 'lucide-react';
+import {
+  PlaybackDock,
+  type PlaybackDockProps,
+} from '@/components/playback/PlaybackDock';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type {
@@ -121,6 +125,7 @@ interface RecursionTreeCanvasProps {
   autoFollow: boolean;
   onToggleAutoFollow: () => void;
   onSelectNode: (nodeId: string) => void;
+  playback?: PlaybackDockProps;
 }
 
 interface CanvasViewportProps extends RecursionTreeCanvasProps {
@@ -692,6 +697,15 @@ export function RecursionTreeCanvas(props: RecursionTreeCanvasProps) {
                 onToggleFullscreen={() => setIsFullscreen(false)}
               />
             </div>
+
+            {props.playback && (
+              <div
+                data-testid="recursion-tree-fullscreen-playback"
+                className="shrink-0"
+              >
+                <PlaybackDock {...props.playback} />
+              </div>
+            )}
           </div>,
           document.body
         )}

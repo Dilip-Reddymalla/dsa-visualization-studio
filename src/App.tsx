@@ -6,7 +6,7 @@ import { ExploreHub } from '@/components/explore/ExploreHub';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { DsaSidebar } from '@/components/layout/DsaSidebar';
 import { StudioHeader } from '@/components/layout/StudioHeader';
-import { PlaybackDock } from '@/components/playback/PlaybackDock';
+import { PlaybackDock, type PlaybackDockProps } from '@/components/playback/PlaybackDock';
 import { AuxStagePanel } from '@/components/recursion/AuxStagePanel';
 import { CallStackPanel } from '@/components/recursion/CallStackPanel';
 import { CodeStepsPanel } from '@/components/recursion/CodeStepsPanel';
@@ -190,6 +190,21 @@ export function App() {
     };
   }, [currentStep, concept?.shortTitle]);
 
+  const playbackProps: PlaybackDockProps = {
+    metrics: dockMetrics,
+    stepIndex,
+    totalSteps: steps.length,
+    isPlaying,
+    speed,
+    onTogglePlay: togglePlay,
+    onStepBackward: stepBackward,
+    onStepForward: stepForward,
+    onJumpStart: jumpToStart,
+    onJumpEnd: jumpToEnd,
+    onSeek: setStepIndex,
+    onSpeedChange: setSpeed,
+  };
+
   return (
     <TooltipProvider delayDuration={250}>
       <div className="min-h-screen flex flex-col gap-2.5 sm:gap-3 p-2 sm:p-3 bg-[var(--background)] text-[var(--foreground)] overflow-x-clip">
@@ -349,6 +364,7 @@ export function App() {
                               autoFollow={autoFollow}
                               onToggleAutoFollow={toggleAutoFollow}
                               onSelectNode={jumpToRecursionNode}
+                              playback={playbackProps}
                             />
                           </div>
                           <AuxStagePanel aux={currentStep.aux} />
@@ -415,20 +431,7 @@ export function App() {
                   </main>
 
                   <div className="lg:sticky lg:bottom-3 z-30">
-                    <PlaybackDock
-                      metrics={dockMetrics}
-                      stepIndex={stepIndex}
-                      totalSteps={steps.length}
-                      isPlaying={isPlaying}
-                      speed={speed}
-                      onTogglePlay={togglePlay}
-                      onStepBackward={stepBackward}
-                      onStepForward={stepForward}
-                      onJumpStart={jumpToStart}
-                      onJumpEnd={jumpToEnd}
-                      onSeek={setStepIndex}
-                      onSpeedChange={setSpeed}
-                    />
+                    <PlaybackDock {...playbackProps} />
                   </div>
                 </>
               )}
