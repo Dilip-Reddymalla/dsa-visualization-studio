@@ -1,7 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { hierarchy, tree } from 'd3-hierarchy';
 import { motion } from 'motion/react';
-import { Crosshair, Maximize2, Minus, Plus, LocateFixed } from 'lucide-react';
+import {
+  Crosshair,
+  Expand,
+  LocateFixed,
+  Minus,
+  Minimize2,
+  Plus,
+  Scan,
+  X,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type {
@@ -21,6 +31,8 @@ interface PositionedNode {
   id: string;
   x: number;
   y: number;
+  boxWidth: number;
+  displayLabel: string;
   node: RecursionTreeNode;
 }
 
@@ -82,6 +94,28 @@ const STATUS_STYLE: Record<
   },
 };
 
+function computeNodeGeometry(label: string): {
+  displayLabel: string;
+  boxWidth: number;
+} {
+  const maxChars = 34;
+  const displayLabel =
+    label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
+  const boxWidth = Math.max(124, Math.min(310, displayLabel.length * 7.6 + 30));
+  return { displayLabel, boxWidth };
+}
+
+function formatReturnBadgeText(node: RecursionTreeNode): string {
+  if (node.returnValue === undefined) return '';
+  const raw =
+    node.status === 'memo'
+      ? `MEMO ${node.returnValue}`
+      : node.status === 'pruned'
+        ? 'PRUNED'
+        : `=> ${node.returnValue}`;
+  return raw.length > 22 ? `${raw.slice(0, 21)}…` : raw;
+}
+
 interface RecursionTreeCanvasProps {
   step: RecursionTraceStep;
   autoFollow: boolean;
@@ -89,12 +123,19 @@ interface RecursionTreeCanvasProps {
   onSelectNode: (nodeId: string) => void;
 }
 
-export function RecursionTreeCanvas({
+interface CanvasViewportProps extends RecursionTreeCanvasProps {
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
+}
+
+function TreeCanvasViewport({
   step,
   autoFollow,
   onToggleAutoFollow,
   onSelectNode,
-}: RecursionTreeCanvasProps) {
+  isFullscreen,
+  onToggleFullscreen,
+}: CanvasViewportProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 720, height: 460 });
   const [zoom, setZoom] = useState(1);
@@ -115,12 +156,13 @@ export function RecursionTreeCanvas({
     return () => ro.disconnect();
   }, []);
 
-  const { nodes, edges, bounds } = useMemo(() => {
+  const { nodes, edges, bounds, maxNodeWidth } = useMemo(() => {
     if (!step.rootNodeId || !step.nodes[step.rootNodeId]) {
       return {
         nodes: [] as PositionedNode[],
         edges: [] as PositionedEdge[],
-        bounds: { minX: -100, maxX: 100, minY: 0, maxY: 100 },
+        bounds: { minX: -120, maxX: 120, minY: 0, maxY: 120 },
+        maxNodeWidth: 160,
       };
     }
 
@@ -136,23 +178,39 @@ export function RecursionTreeCanvas({
     };
 
     const root = hierarchy<HierarchyDatum>(buildHierarchy(step.rootNodeId));
-    const layout = tree<HierarchyDatum>().nodeSize([165, 102]);
+
+    // Use unit horizontal size + per-pair dynamic separation so long labels never overlap
+    const layout = tree<HierarchyDatum>()
+      .nodeSize([1, 134])
+      .separation((a, b) => {
+        const wA = computeNodeGeometry(a.data.node.label).boxWidth;
+        const wB = computeNodeGeometry(b.data.node.label).boxWidth;
+        const minGap = a.parent === b.parent ? 38 : 62;
+        return (wA + wB) / 2 + minGap;
+      });
     const laidOut = layout(root);
 
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
+    let widest = 140;
 
     const positionedNodes: PositionedNode[] = laidOut.descendants().map((d) => {
-      if (d.x < minX) minX = d.x;
-      if (d.x > maxX) maxX = d.x;
+      const { displayLabel, boxWidth } = computeNodeGeometry(d.data.node.label);
+      const left = d.x - boxWidth / 2;
+      const right = d.x + boxWidth / 2;
+      if (left < minX) minX = left;
+      if (right > maxX) maxX = right;
       if (d.y < minY) minY = d.y;
       if (d.y > maxY) maxY = d.y;
+      if (boxWidth > widest) widest = boxWidth;
       return {
         id: d.data.id,
         x: d.x,
         y: d.y,
+        boxWidth,
+        displayLabel,
         node: d.data.node,
       };
     });
@@ -171,17 +229,18 @@ export function RecursionTreeCanvas({
       nodes: positionedNodes,
       edges: positionedEdges,
       bounds: { minX, maxX, minY, maxY },
+      maxNodeWidth: widest,
     };
   }, [step.rootNodeId, step.nodes]);
 
   const fitToView = () => {
-    const padX = 160;
-    const padY = 120;
-    const treeW = Math.max(220, bounds.maxX - bounds.minX + padX);
-    const treeH = Math.max(180, bounds.maxY - bounds.minY + padY);
-    const maxZoom = nodes.length <= 3 ? 1.45 : 1.15;
+    const padX = Math.max(100, Math.round(maxNodeWidth * 0.25) + 60);
+    const padY = 128;
+    const treeW = Math.max(240, bounds.maxX - bounds.minX + padX);
+    const treeH = Math.max(190, bounds.maxY - bounds.minY + padY);
+    const maxZoom = nodes.length <= 3 ? 1.45 : isFullscreen ? 1.25 : 1.1;
     const nextZoom = Math.max(
-      0.32,
+      0.22,
       Math.min(maxZoom, Math.min(viewport.width / treeW, viewport.height / treeH))
     );
     const centerX = (bounds.minX + bounds.maxX) / 2;
@@ -193,7 +252,6 @@ export function RecursionTreeCanvas({
     });
   };
 
-  // Auto-fit when root changes or at step 0, and smoothly center active node when autoFollow is on
   useEffect(() => {
     if (step.stepIndex <= 1) {
       fitToView();
@@ -203,7 +261,6 @@ export function RecursionTreeCanvas({
     const active = nodes.find((n) => n.id === step.activeNodeId);
     if (!active) return;
 
-    // Only pan if active node nears viewport edges
     const screenX = active.x * zoom + pan.x;
     const screenY = active.y * zoom + pan.y;
     const margin = 88;
@@ -221,21 +278,22 @@ export function RecursionTreeCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step.stepIndex, step.rootNodeId, autoFollow]);
 
-  // Initial fit on viewport mount
   useEffect(() => {
     fitToView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewport.width, viewport.height]);
+  }, [viewport.width, viewport.height, isFullscreen]);
+
+  const markerSuffix = isFullscreen ? 'fs' : 'inline';
 
   return (
     <div
       ref={containerRef}
-      data-testid="recursion-tree-canvas"
+      data-testid={isFullscreen ? 'recursion-tree-fullscreen-canvas' : 'recursion-tree-canvas'}
       className="relative h-full w-full overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] canvas-grid-bg select-none"
       onWheel={(e) => {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.1 : 0.9;
-        const nextZoom = Math.max(0.25, Math.min(2, zoom * factor));
+        const nextZoom = Math.max(0.18, Math.min(2.2, zoom * factor));
         const rect = containerRef.current?.getBoundingClientRect();
         if (!rect) return;
         const cx = e.clientX - rect.left;
@@ -303,7 +361,7 @@ export function RecursionTreeCanvas({
             <Button
               variant="ghost"
               size="icon-sm"
-              onClick={() => setZoom((z) => Math.min(2, z * 1.15))}
+              onClick={() => setZoom((z) => Math.min(2.2, z * 1.15))}
               aria-label="Zoom in"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -316,7 +374,7 @@ export function RecursionTreeCanvas({
             <Button
               variant="ghost"
               size="icon-sm"
-              onClick={() => setZoom((z) => Math.max(0.25, z * 0.85))}
+              onClick={() => setZoom((z) => Math.max(0.18, z * 0.85))}
               aria-label="Zoom out"
             >
               <Minus className="h-3.5 w-3.5" />
@@ -332,10 +390,30 @@ export function RecursionTreeCanvas({
               onClick={fitToView}
               aria-label="Fit tree to view"
             >
-              <Maximize2 className="h-3.5 w-3.5" />
+              <Scan className="h-3.5 w-3.5" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Fit tree to view</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant={isFullscreen ? 'default' : 'ghost'}
+              size="icon-sm"
+              data-testid={isFullscreen ? 'tree-exit-fullscreen-btn' : 'tree-fullscreen-btn'}
+              onClick={onToggleFullscreen}
+              aria-label={isFullscreen ? 'Exit full screen tree' : 'Open tree in full screen'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Expand className="h-3.5 w-3.5" />
+              )}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>
+            {isFullscreen ? 'Exit full screen (Esc)' : 'View tree in full screen'}
+          </TooltipContent>
         </Tooltip>
       </div>
 
@@ -345,7 +423,7 @@ export function RecursionTreeCanvas({
       >
         <defs>
           <marker
-            id="arrow-down"
+            id={`arrow-down-${markerSuffix}`}
             viewBox="0 0 10 10"
             refX="7"
             refY="5"
@@ -356,7 +434,7 @@ export function RecursionTreeCanvas({
             <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--dsa-edge-active)" />
           </marker>
           <marker
-            id="arrow-up"
+            id={`arrow-up-${markerSuffix}`}
             viewBox="0 0 10 10"
             refX="7"
             refY="5"
@@ -375,8 +453,8 @@ export function RecursionTreeCanvas({
             const isReturning = isActiveEdge && step.edgeDirection === 'up';
             const midY = (edge.sourceY + edge.targetY) / 2;
             const d = isReturning
-              ? `M ${edge.targetX} ${edge.targetY - 22} C ${edge.targetX} ${midY}, ${edge.sourceX} ${midY}, ${edge.sourceX} ${edge.sourceY + 22}`
-              : `M ${edge.sourceX} ${edge.sourceY + 22} C ${edge.sourceX} ${midY}, ${edge.targetX} ${midY}, ${edge.targetX} ${edge.targetY - 22}`;
+              ? `M ${edge.targetX} ${edge.targetY - 24} C ${edge.targetX} ${midY}, ${edge.sourceX} ${midY}, ${edge.sourceX} ${edge.sourceY + 24}`
+              : `M ${edge.sourceX} ${edge.sourceY + 24} C ${edge.sourceX} ${midY}, ${edge.targetX} ${midY}, ${edge.targetX} ${edge.targetY - 24}`;
 
             const strokeColor = isReturning
               ? 'var(--dsa-edge-return)'
@@ -385,6 +463,10 @@ export function RecursionTreeCanvas({
                 : edge.targetStatus === 'pruned'
                   ? 'color-mix(in srgb, var(--dsa-pruned) 45%, transparent)'
                   : 'var(--dsa-edge)';
+
+            const edgeLabelWidth = edge.label
+              ? Math.max(46, Math.min(130, edge.label.length * 6.8 + 16))
+              : 44;
 
             return (
               <g key={edge.id}>
@@ -400,8 +482,8 @@ export function RecursionTreeCanvas({
                   markerEnd={
                     isActiveEdge
                       ? isReturning
-                        ? 'url(#arrow-up)'
-                        : 'url(#arrow-down)'
+                        ? `url(#arrow-up-${markerSuffix})`
+                        : `url(#arrow-down-${markerSuffix})`
                       : undefined
                   }
                 />
@@ -410,10 +492,10 @@ export function RecursionTreeCanvas({
                     transform={`translate(${(edge.sourceX + edge.targetX) / 2}, ${midY})`}
                   >
                     <rect
-                      x={-22}
-                      y={-9}
-                      width={44}
-                      height={18}
+                      x={-edgeLabelWidth / 2}
+                      y={-10}
+                      width={edgeLabelWidth}
+                      height={20}
                       rx={6}
                       fill="var(--surface)"
                       stroke="var(--border)"
@@ -435,22 +517,23 @@ export function RecursionTreeCanvas({
           })}
 
           {/* Nodes */}
-          {nodes.map(({ id, x, y, node }) => {
+          {nodes.map(({ id, x, y, boxWidth, displayLabel, node }) => {
             const isCurrent = step.activeNodeId === id;
             const style = STATUS_STYLE[node.status];
-            const displayLabel =
-              node.label.length > 26 ? `${node.label.slice(0, 25)}…` : node.label;
-            const boxWidth = Math.max(112, Math.min(232, displayLabel.length * 7.8 + 26));
+            const retText = formatReturnBadgeText(node);
+            const retBadgeWidth = retText
+              ? Math.max(58, Math.min(184, retText.length * 6.4 + 18))
+              : 58;
 
             return (
               <motion.g
                 key={id}
                 data-tree-node="true"
                 data-node-id={id}
-                initial={{ opacity: 0, scale: 0.72 }}
+                initial={{ opacity: 0, scale: 0.78, x, y }}
                 animate={{
                   opacity: 1,
-                  scale: isCurrent ? 1.07 : 1,
+                  scale: isCurrent ? 1.05 : 1,
                   x,
                   y,
                 }}
@@ -463,9 +546,9 @@ export function RecursionTreeCanvas({
                 {isCurrent && (
                   <rect
                     x={-boxWidth / 2 - 5}
-                    y={-25}
+                    y={-27}
                     width={boxWidth + 10}
-                    height={50}
+                    height={54}
                     rx={15}
                     fill="none"
                     stroke="var(--dsa-active)"
@@ -476,9 +559,9 @@ export function RecursionTreeCanvas({
 
                 <rect
                   x={-boxWidth / 2}
-                  y={-20}
+                  y={-22}
                   width={boxWidth}
-                  height={40}
+                  height={44}
                   rx={11}
                   fill={style.fill}
                   stroke={style.stroke}
@@ -488,7 +571,7 @@ export function RecursionTreeCanvas({
                 <text
                   textAnchor="middle"
                   dominantBaseline="central"
-                  y={node.returnValue !== undefined ? -4 : 0}
+                  y={retText ? -5 : 0}
                   fontSize={11.5}
                   fontWeight={600}
                   fontFamily="JetBrains Mono, monospace"
@@ -498,14 +581,14 @@ export function RecursionTreeCanvas({
                 </text>
 
                 {/* Return value or status badge */}
-                {node.returnValue !== undefined && (
-                  <g transform="translate(0, 14)">
+                {retText && (
+                  <g transform="translate(0, 15)">
                     <rect
-                      x={-28}
-                      y={-7}
-                      width={56}
-                      height={15}
-                      rx={7.5}
+                      x={-retBadgeWidth / 2}
+                      y={-8}
+                      width={retBadgeWidth}
+                      height={16}
+                      rx={8}
                       fill={style.badge}
                     />
                     <text
@@ -516,11 +599,7 @@ export function RecursionTreeCanvas({
                       fontFamily="JetBrains Mono, monospace"
                       fill={style.badgeText}
                     >
-                      {node.status === 'memo'
-                        ? `MEMO ${node.returnValue}`
-                        : node.status === 'pruned'
-                          ? 'PRUNED'
-                          : `=> ${node.returnValue}`}
+                      {retText}
                     </text>
                   </g>
                 )}
@@ -553,5 +632,69 @@ export function RecursionTreeCanvas({
         </span>
       </div>
     </div>
+  );
+}
+
+export function RecursionTreeCanvas(props: RecursionTreeCanvasProps) {
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isFullscreen]);
+
+  return (
+    <>
+      <TreeCanvasViewport
+        {...props}
+        isFullscreen={false}
+        onToggleFullscreen={() => setIsFullscreen(true)}
+      />
+
+      {isFullscreen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-testid="recursion-tree-fullscreen-modal"
+            className="fixed inset-0 z-50 flex flex-col gap-3 bg-[var(--background)]/95 p-3 sm:p-5 backdrop-blur-md"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 shadow-sm">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="h-2.5 w-2.5 rounded-full bg-[var(--dsa-active)]" />
+                <span className="font-display text-sm font-semibold truncate">
+                  Recursion Call Tree · Full Screen Study Mode
+                </span>
+                <span className="hidden sm:inline font-mono text-xs text-[var(--muted-foreground)] truncate">
+                  {props.step.message}
+                </span>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="tree-close-fullscreen-btn"
+                onClick={() => setIsFullscreen(false)}
+              >
+                <X className="h-3.5 w-3.5" /> Exit Full Screen (Esc)
+              </Button>
+            </div>
+
+            <div className="flex-1 min-h-0">
+              <TreeCanvasViewport
+                {...props}
+                isFullscreen={true}
+                onToggleFullscreen={() => setIsFullscreen(false)}
+              />
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
   );
 }

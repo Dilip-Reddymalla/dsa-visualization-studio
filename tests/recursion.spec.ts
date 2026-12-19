@@ -204,3 +204,78 @@ test('Responsive layout across Mobile (375x812) and Tablet (768x1024) with Mobil
 
   expect(errors).toEqual([]);
 });
+
+test('Recursion Tree non-overlapping boxes for long function names and Full Screen modal view', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/?view=sandbox');
+  await expect(page.getByTestId('custom-sandbox-workspace')).toBeVisible();
+
+  await page.locator('[data-sandbox-lang="js"]').click();
+  await page.getByTestId('custom-code-textarea').fill(`function computeFibonacciMemoizedSequence(n) {
+  if (n <= 1) return n;
+  return computeFibonacciMemoizedSequence(n - 1) + computeFibonacciMemoizedSequence(n - 2);
+}
+log("res =", computeFibonacciMemoizedSequence(4));`);
+  await page.getByTestId('run-custom-code-btn').click();
+  await page.getByRole('button', { name: 'Jump to last step' }).click();
+
+  const inlineCanvas = page.getByTestId('recursion-tree-canvas');
+  await expect(inlineCanvas).toBeVisible();
+
+  const measureOverlaps = (selector: string) =>
+    page.evaluate((sel) => {
+      const canvas = document.querySelector(sel);
+      if (!canvas) return -1;
+      const rects = Array.from(canvas.querySelectorAll('[data-tree-node="true"]')).map((g) => {
+        const box = (g.querySelector('rect') ?? g).getBoundingClientRect();
+        return { x: box.left, y: box.top, w: box.width, h: box.height };
+      });
+      if (rects.length < 5) return -2;
+      let overlaps = 0;
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          const a = rects[i];
+          const b = rects[j];
+          const sepX = a.x + a.w <= b.x + 1 || b.x + b.w <= a.x + 1;
+          const sepY = a.y + a.h <= b.y + 1 || b.y + b.h <= a.y + 1;
+          if (!sepX && !sepY) overlaps++;
+        }
+      }
+      return overlaps;
+    }, selector);
+
+  // Verify zero horizontal/vertical overlap between node card rects in inline tree
+  await expect
+    .poll(() => measureOverlaps('[data-testid="recursion-tree-canvas"]'), { timeout: 3000 })
+    .toBe(0);
+
+  // Open full screen tree modal via dedicated button
+  await page.getByTestId('tree-fullscreen-btn').click();
+  const modal = page.getByTestId('recursion-tree-fullscreen-modal');
+  await expect(modal).toBeVisible();
+  await expect(page.getByTestId('recursion-tree-fullscreen-canvas')).toBeVisible();
+
+  // Verify fullscreen tree nodes also have zero overlaps
+  await expect
+    .poll(() => measureOverlaps('[data-testid="recursion-tree-fullscreen-canvas"]'), { timeout: 3000 })
+    .toBe(0);
+
+  // Close with Escape, re-open, and close with Close button
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+
+  await page.getByTestId('tree-fullscreen-btn').click();
+  await expect(modal).toBeVisible();
+  await page.getByTestId('tree-close-fullscreen-btn').click();
+  await expect(modal).toBeHidden();
+
+  expect(errors).toEqual([]);
+});

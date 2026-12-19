@@ -17,9 +17,9 @@ export { validateDelimitersAndQuotes };
 export const NESTED_ANGLES = '<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>';
 
 const PRIMITIVE_TYPES =
-  'size_t|ssize_t|int64_t|uint64_t|int32_t|uint32_t|unsigned\\s+long(?:\\s+long)?|unsigned\\s+int|unsigned|long(?:\\s+long)?|int|short|char|byte|double|float|bool|boolean|void|string|String|StringBuilder|auto|TreeNode|ListNode';
+  'size_t|ssize_t|int64_t|uint64_t|int32_t|uint32_t|unsigned\\s+long(?:\\s+long)?|unsigned\\s+int|unsigned|long(?:\\s+long)?|int|short|char|byte|double|float|bool|boolean|void|string|String|StringBuilder|auto|TreeNode|ListNode|TrieNode|AVLNode|Node|Point';
 
-const GENERIC_TYPES = `(?:vector|List|ArrayList|unordered_map|unordered_set|map|set|stack|queue|deque|priority_queue|pair|Map|HashMap|Set|HashSet)\\s*${NESTED_ANGLES}`;
+const GENERIC_TYPES = `(?:vector|List|ArrayList|LinkedList|unordered_map|unordered_set|map|set|stack|queue|deque|priority_queue|pair|Map|HashMap|TreeMap|LinkedHashMap|Set|HashSet|TreeSet|Stack|Queue|Deque|ArrayDeque|PriorityQueue)\\s*${NESTED_ANGLES}`;
 
 export const C_LIKE_TYPE = `(?:${PRIMITIVE_TYPES}|${GENERIC_TYPES})(?:\\s*(?:\\[\\]|[*&]))*`;
 
@@ -80,6 +80,134 @@ export function mapOutsideStrings(
   }
   if (buf) out += fn(buf);
   return out;
+}
+
+/**
+ * Rewrites balanced `(!)?receiver.methodName(arg1, arg2, ...)` calls anywhere on a line,
+ * safely respecting strings and nested parentheses inside both receiver and arguments.
+ */
+export function rewriteBalancedMethodCalls(
+  line: string,
+  methodName: string,
+  replacer: (receiver: string, args: string[], negated: boolean) => string | null
+): string {
+  const token = `.${methodName}(`;
+  let current = line;
+  let searchFrom = 0;
+
+  while (searchFrom < current.length) {
+    // Locate next `.methodName(` outside string literals
+    let dotIdx = -1;
+    let inStr: string | null = null;
+    for (let i = 0; i < current.length; i++) {
+      const ch = current[i];
+      if (inStr) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === inStr) inStr = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        inStr = ch;
+        continue;
+      }
+      if (i >= searchFrom && current.startsWith(token, i)) {
+        dotIdx = i;
+        break;
+      }
+    }
+
+    if (dotIdx === -1) break;
+
+    // Scan balanced receiver expression backwards from dotIdx
+    let rStart = dotIdx - 1;
+    let rParen = 0;
+    let rBrk = 0;
+    while (rStart >= 0) {
+      const c = current[rStart];
+      if (c === ')') rParen++;
+      else if (c === '(') {
+        if (rParen === 0) break;
+        rParen--;
+      } else if (c === ']') rBrk++;
+      else if (c === '[') {
+        if (rBrk === 0) break;
+        rBrk--;
+      } else if (rParen === 0 && rBrk === 0 && !/[A-Za-z0-9_.]/.test(c)) {
+        break;
+      }
+      rStart--;
+    }
+    rStart++;
+    const receiver = current.slice(rStart, dotIdx).trim();
+
+    let replaceStart = rStart;
+    let negated = false;
+    let pre = rStart - 1;
+    while (pre >= 0 && /\s/.test(current[pre])) pre--;
+    if (pre >= 0 && current[pre] === '!' && current[pre - 1] !== '!' && current[pre - 1] !== '=') {
+      negated = true;
+      replaceStart = pre;
+    }
+
+    // Scan balanced argument list forward from `(`
+    const argsOpen = dotIdx + token.length;
+    let cursor = argsOpen;
+    let depth = 1;
+    let argStr: string | null = null;
+    while (cursor < current.length && depth > 0) {
+      const c = current[cursor];
+      if (argStr) {
+        if (c === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (c === argStr) argStr = null;
+        cursor++;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === '`') {
+        argStr = c;
+        cursor++;
+        continue;
+      }
+      if (c === '(') depth++;
+      else if (c === ')') depth--;
+      cursor++;
+    }
+
+    if (depth !== 0 || !receiver) {
+      searchFrom = dotIdx + 1;
+      continue;
+    }
+
+    const argsRaw = current.slice(argsOpen, cursor - 1);
+    const args = splitTopLevelCommaList(argsRaw).map((a) =>
+      rewriteBalancedMethodCalls(a, methodName, replacer)
+    );
+    const cleanReceiver = rewriteBalancedMethodCalls(receiver, methodName, replacer);
+    const rep = replacer(cleanReceiver, args, negated);
+    if (rep === null) {
+      searchFrom = dotIdx + 1;
+      continue;
+    }
+
+    current = current.slice(0, replaceStart) + rep + current.slice(cursor);
+    searchFrom = replaceStart + rep.length;
+  }
+
+  return current;
+}
+
+/**
+ * Converts nested C++/Java 2D brace initializers (`{{1, 2}, {3, 4}}`) outside strings into `[[1, 2], [3, 4]]`.
+ */
+export function convertBraceInitArrays(line: string): string {
+  return line.replace(/(\{\s*\{[^{};]+\}(?:\s*,\s*\{[^{};]+\})*\s*\})/g, (m) =>
+    m.replace(/\{/g, '[').replace(/\}/g, ']')
+  );
 }
 
 /**
@@ -395,18 +523,18 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
         line = line.replace(/^(\s*)(?:public|private|protected)\s*:\s*/, '$1');
       }
 
-      // Common pointer, cast & null normalization outside strings
-      line = mapOutsideStrings(line, (seg) =>
-        seg
-          .replace(/->/g, '.')
+      // Common pointer (`->` in C++ only, leaving Java `->` lambdas intact), cast & null normalization
+      line = mapOutsideStrings(line, (seg) => {
+        const withArrow = opts.stripStdPrefix ? seg.replace(/->/g, '.') : seg;
+        return withArrow
           .replace(/\bnullptr\b/g, 'null')
           .replace(/\bNULL\b/g, 'null')
           .replace(/\b(\d+)(?:ULL|LL|UL|L)\b/gi, '$1')
           .replace(
             /\(\s*(?:size_t|ssize_t|int64_t|uint64_t|int32_t|uint32_t|unsigned\s+long(?:\s+long)?|unsigned\s+int|long(?:\s+long)?|int|short|char|byte|double|float)\s*\)\s*/g,
             ''
-          )
-      );
+          );
+      });
 
       // Normalize `main(...)` entry point (do not return early if statements share the same line)
       if (/^(?:public\s+static\s+void|int|void)\s+main\s*\([^)]*\)\s*\{/.test(trimmed)) {
@@ -421,14 +549,15 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
 
       const typePat = buildTypePattern(customClasses);
 
-      // Forward function declarations (`int add(int a, int b = 10);`) -> record defaults & comment out
-      const fwdMatch = !activeClass
-        ? trimmed.match(
-            new RegExp(
-              `^(?:(?:public|private|protected|static|inline|virtual|const)\\s+)*${typePat}\\s+([A-Za-z_]\\w*)\\s*\\(([^)]*)\\)\\s*;\\s*$`
+      // Forward function declarations (`int add(int a, int b = 10);`) -> only at top-level depth 0!
+      const fwdMatch =
+        depthBeforeLine === 0 && !activeClass
+          ? trimmed.match(
+              new RegExp(
+                `^(?:(?:public|private|protected|static|inline|virtual|const)\\s+)*${typePat}\\s+([A-Za-z_]\\w*)\\s*\\(([^)]*)\\)\\s*;\\s*$`
+              )
             )
-          )
-        : null;
+          : null;
       if (fwdMatch) {
         const [, fnName, fwdParams] = fwdMatch;
         const defs = splitTopLevelCommaList(fwdParams).map((p) => {
@@ -535,14 +664,23 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
         );
       }
 
-      // Range-based `for (auto x : arr)` / Java `for (int x : arr)` -> tracked via `__ptr_x`
+      // Range-based `for (auto x : arr)` / Java `for (int v : adj.get(u))` (braced or brace-less)
+      const rangeIterExpr = '(?:[^()]+|\\((?:[^()]+|\\([^()]*\\))*\\))+';
       const rangeForRe = new RegExp(
-        `^(\\s*)for\\s*\\(\\s*(?:(?:const|final)\\s+)?${typePat}(?:\\s*[&*])?\\s+([A-Za-z_]\\w*)\\s*:\\s*([^)]+)\\)\\s*\\{`
+        `^(\\s*)for\\s*\\(\\s*(?:(?:const|final)\\s+)?${typePat}(?:\\s*[&*])?\\s+([A-Za-z_]\\w*)\\s*:\\s*(${rangeIterExpr})\\)\\s*\\{`
       );
-      line = line.replace(
-        rangeForRe,
-        '$1for (let [__ptr_$2, $2] of Array.from($3).map((__v, __k) => [__k, __v])) {'
+      const bracelessRangeForRe = new RegExp(
+        `^(\\s*)for\\s*\\(\\s*(?:(?:const|final)\\s+)?${typePat}(?:\\s*[&*])?\\s+([A-Za-z_]\\w*)\\s*:\\s*(${rangeIterExpr})\\)\\s*([^\\s{].*)$`
       );
+      line = line
+        .replace(
+          rangeForRe,
+          '$1for (let [__ptr_$2, $2] of Array.from($3).map((__v, __k) => [__k, __v])) {'
+        )
+        .replace(
+          bracelessRangeForRe,
+          '$1for (let [__ptr_$2, $2] of Array.from($3).map((__v, __k) => [__k, __v])) { $4 }'
+        );
 
       // Track float/double & string local variable declarations before stripping types
       const trackDeclMatch = line.match(
@@ -553,9 +691,13 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
         if (STRING_TYPE_RE.test(trackDeclMatch[1])) stringVars.add(trackDeclMatch[2]);
       }
 
-      // Class field declarations inside non-unwrapped JS class (`int val;` / `static int count = 0;`)
+      // Class field declarations inside non-unwrapped JS class (`int val;` / `static int count = 0;` / `TrieNode* child[26];`)
       if (isDirectCustomMethod && !line.includes('(')) {
         line = line
+          .replace(
+            new RegExp(`^(\\s*)(static\\s+)?${typePat}\\s+([A-Za-z_]\\w*)\\[([^\\]]+)\\]\\s*;\\s*$`),
+            '$1$2$3 = Array($4).fill(null);'
+          )
           .replace(
             new RegExp(`^(\\s*)(static\\s+)?${typePat}\\s+([A-Za-z_]\\w*)\\s*=\\s*(.+);\\s*$`),
             '$1$2$3 = $4;'
@@ -571,36 +713,59 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
         line = opts.extraTransform(line, { stringVars, floatVars, customClasses });
       }
 
-      // Shared STL / Java collection & string method normalization
+      // Shared balanced method normalization (handles nested parens inside arguments cleanly)
+      line = rewriteBalancedMethodCalls(line, 'empty', (recv, args, negated) =>
+        args.length === 0 ? (negated ? `((${recv}).length > 0)` : `((${recv}).length === 0)`) : null
+      );
+      line = rewriteBalancedMethodCalls(line, 'isEmpty', (recv, args, negated) =>
+        args.length === 0 ? (negated ? `((${recv}).length > 0)` : `((${recv}).length === 0)`) : null
+      );
+      line = rewriteBalancedMethodCalls(line, 'count', (recv, args, negated) => {
+        if (args.length !== 1) return null;
+        const inner = `((${recv} instanceof Set) ? (${recv}.has(${args[0]}) ? 1 : 0) : ((${args[0]}) in ${recv}))`;
+        return negated ? `(!(${inner}))` : inner;
+      });
+      line = rewriteBalancedMethodCalls(line, 'containsKey', (recv, args, negated) => {
+        if (args.length !== 1) return null;
+        const inner = `((${args[0]}) in ${recv})`;
+        return negated ? `(!${inner})` : inner;
+      });
+      line = rewriteBalancedMethodCalls(line, 'put', (recv, args) =>
+        args.length === 2 ? `${recv}[${args[0]}] = ${args[1]}` : null
+      );
+      line = rewriteBalancedMethodCalls(line, 'get', (recv, args) =>
+        args.length === 1 ? `${recv}[${args[0]}]` : null
+      );
+
       line = mapOutsideStrings(line, (seg) =>
         seg
           .replace(/\.size\(\)/g, '.length')
           .replace(/\.length\(\)/g, '.length')
-          .replace(/\.empty\(\)/g, '.length === 0')
-          .replace(/\.isEmpty\(\)/g, '.length === 0')
           .replace(/\.pop_back\(\)/g, '.pop()')
           .replace(/\.add\(/g, '.push(')
-          .replace(/([A-Za-z_]\w*)\.count\(([^)]+)\)/g, '(($1 instanceof Set) ? ($1.has($2) ? 1 : 0) : (($2) in $1))')
-          .replace(/([A-Za-z_]\w*)\.containsKey\(([^)]+)\)/g, '(($2) in $1)')
-          .replace(/([A-Za-z_]\w*)\.put\(([^,]+),\s*([^)]+)\)/g, '$1[$2] = $3')
-          .replace(/([A-Za-z_]\w*)\.get\(([^)]+)\)/g, '$1[$2]')
       );
 
-      // C-style array declarations:
-      // `int dp[2][3];`, `int a[5] = {1, 2};`, `int arr[] = {1, 2};`, `int dp[10];`
+      // C-style array declarations (skip `let` when inside JS class field position):
+      const arrKeyword = isDirectCustomMethod ? '' : 'let ';
       line = line
         .replace(
-          new RegExp(`^(\\s*)(?:const\\s+)?${typePat}\\s+([A-Za-z_]\\w*)\\[([^\\]]+)\\]\\[([^\\]]+)\\]\\s*;\\s*$`),
-          '$1let $2 = Array.from({ length: $3 }, () => Array($4).fill(0));'
+          new RegExp(`(^|\\{|;|\\s)(?:const\\s+)?${typePat}\\s+([A-Za-z_]\\w*)\\[([^\\]]+)\\]\\[([^\\]]+)\\]\\s*;`, 'g'),
+          `$1${arrKeyword}$2 = Array.from({ length: $3 }, () => Array($4).fill(0));`
         )
         .replace(
-          new RegExp(`^(\\s*)(?:const\\s+)?${typePat}\\s+([A-Za-z_]\\w*)\\[(?:[^\\]]*)\\]\\s*=\\s*(?:\\{([^}]*)\\}|\\[([^\\]]*)\\])\\s*;`),
-          (_m, indent, name, braced, bracketed) => `${indent}let ${name} = [${braced ?? bracketed ?? ''}];`
+          new RegExp(`(^|\\{|;|\\s)(?:const\\s+)?${typePat}\\s+([A-Za-z_]\\w*)\\[(?:[^\\]]*)\\]\\s*=\\s*(?:\\{([^}]*)\\}|\\[([^\\]]*)\\])\\s*;`, 'g'),
+          (_m, pfx, name, braced, bracketed) => `${pfx}${arrKeyword}${name} = [${braced ?? bracketed ?? ''}];`
         )
         .replace(
-          new RegExp(`^(\\s*)(?:const\\s+)?${typePat}\\s+([A-Za-z_]\\w*)\\[([^\\]]+)\\]\\s*;\\s*$`),
-          '$1let $2 = Array($3).fill(0);'
+          new RegExp(`(^|\\{|;|\\s)(?:const\\s+)?${typePat}\\s+([A-Za-z_]\\w*)\\[([^\\]]+)\\]\\s*;`, 'g'),
+          `$1${arrKeyword}$2 = Array($3).fill(0);`
         );
+
+      // C++17 structured bindings `auto [a, b] = ...;`
+      line = line.replace(
+        /(^|\{|;|\s)(?:const\s+)?auto\s*\[([^\]]+)\]\s*=/g,
+        '$1let [$2] ='
+      );
 
       // Variable & standard C-style `for` declarations (including after `{` / `;` on single-line blocks)
       const varDeclRe = new RegExp(
@@ -615,21 +780,21 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
         `\\bfor\\s*\\(\\s*(?:(?:const|final)\\s+)?${typePat}\\s+`,
         'g'
       );
+      const declPrefix = isDirectCustomMethod ? '' : 'let ';
       line = line
         .replace(varDeclRe, (m, pfx, name, offset, full) => {
-          // Only trigger at statement boundaries (`start`, `{`, `;`, or leading indent)
           const before = full.slice(0, offset + pfx.length);
           if (pfx === ' ' || pfx === '\t') {
             if (!/^\s+$/.test(before) && !/[{;]\s*$/.test(before)) return m;
           }
-          return `${pfx}let ${name} =`;
+          return `${pfx}${declPrefix}${name} =`;
         })
         .replace(uninitVarRe, (m, pfx, name, offset, full) => {
           const before = full.slice(0, offset + pfx.length);
           if (pfx === ' ' || pfx === '\t') {
             if (!/^\s+$/.test(before) && !/[{;]\s*$/.test(before)) return m;
           }
-          return `${pfx}let ${name};`;
+          return `${pfx}${declPrefix}${name};`;
         })
         .replace(forTypeRe, 'for (let ');
 

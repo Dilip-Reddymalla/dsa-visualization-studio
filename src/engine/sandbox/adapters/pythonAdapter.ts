@@ -231,6 +231,82 @@ function stripParamAnnotationAndCompileDefault(
   return `${name} = ${defExpr}`;
 }
 
+function splitTopLevelPyStmts(line: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let inStr: string | null = null;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inStr) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < line.length) {
+        cur += line[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '(') paren++;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '{') brace++;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+
+    if (ch === ';' && paren === 0 && bracket === 0 && brace === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function findTopLevelColon(header: string): number {
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let inStr: string | null = null;
+
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i];
+    if (inStr) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      continue;
+    }
+    if (ch === '(') paren++;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '{') brace++;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+    else if (ch === ':' && paren === 0 && bracket === 0 && brace === 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export const pythonAdapter: LanguageAdapter = {
   id: 'py',
   label: 'Python',
@@ -255,7 +331,7 @@ print("Max =", ans)`,
       if (!stripped) continue;
       if (
         /^(?:def|class|if|elif|else|for|while|try|except|finally|with)\b/.test(stripped) &&
-        !stripped.endsWith(':')
+        findTopLevelColon(stripped) === -1
       ) {
         return `Syntax error on line ${i + 1}: expected ':' at end of Python block header`;
       }
@@ -299,6 +375,114 @@ print("Max =", ans)`,
       out.push(inFlattenSolution() ? codeLine.replace(/\bself\./g, '') : codeLine);
     };
 
+    const compileInlineSuite = (suite: string, lineNo: number, classCtx: boolean): string => {
+      const s = suite.trim();
+      if (!s) return '';
+      // Handle `if cond: stmt1; stmt2` BEFORE splitting `;` so `;` stays inside the inline `if` body
+      const colonIdx = findTopLevelColon(s);
+      if (colonIdx !== -1 && /^(?:if|elif|else)\b/.test(s)) {
+        const head = s.slice(0, colonIdx).trim();
+        const body = s.slice(colonIdx + 1).trim();
+        if (body) {
+          const compiledBody = compileInlineSuite(body, lineNo, classCtx);
+          if (head === 'else') return `else { ${compiledBody} }`;
+          if (head.startsWith('elif ')) {
+            return `else if (__py.isTruthy(${pyExpr(head.slice(5).trim(), lineNo, classCtx)})) { ${compiledBody} }`;
+          }
+          if (head.startsWith('if ')) {
+            return `if (__py.isTruthy(${pyExpr(head.slice(3).trim(), lineNo, classCtx)})) { ${compiledBody} }`;
+          }
+        }
+      }
+      return splitTopLevelPyStmts(s)
+        .map((part) => compileSimpleStmt(part, lineNo, classCtx))
+        .join(' ');
+    };
+
+    const compileSimpleStmt = (stmt: string, lineNo: number, classCtx: boolean): string => {
+      const s = stmt.trim();
+      if (!s) return '';
+      if (s === 'pass') return '/* pass */ ;';
+      if (s === 'break' || s === 'continue') return `${s};`;
+      if (s === 'return') return 'return;';
+      if (s.startsWith('return ')) {
+        return `return ${pyExpr(s.slice(7).trim(), lineNo, classCtx)};`;
+      }
+
+      const assign = splitTopLevelAssign(s);
+      if (assign) {
+        const { lhs, op, rhs } = assign;
+        if (op === '=') {
+          const lhsTargets = splitTopLevelPlainComma(lhs);
+          const rhsItems = splitTopLevelPlainComma(rhs);
+          if (lhsTargets.length === 1) {
+            const target = lhsTargets[0].replace(/^([A-Za-z_]\w*)\s*:\s*[^=]+$/, '$1').trim();
+            const rhsJs =
+              rhsItems.length > 1
+                ? `[${rhsItems.map((r) => pyExpr(r, lineNo, classCtx)).join(', ')}]`
+                : pyExpr(rhs, lineNo, classCtx);
+            if (/^[A-Za-z_]\w*$/.test(target)) {
+              const scope = currentScope();
+              if (!scope.has(target)) {
+                scope.add(target);
+                return `var ${target} = ${rhsJs};`;
+              }
+              return `${target} = ${rhsJs};`;
+            }
+            const mappedLhs = classCtx ? target.replace(/\bself\./g, 'this.') : target;
+            return compilePyTargetWrite(mappedLhs, rhsJs, lineNo, classCtx).writeCode;
+          }
+
+          const rhsTuple =
+            rhsItems.length > 1
+              ? `[${rhsItems.map((r) => pyExpr(r, lineNo, classCtx)).join(', ')}]`
+              : `Array.from(${pyExpr(rhs, lineNo, classCtx)})`;
+          const decls: string[] = [];
+          const writes: string[] = [];
+          const scope = currentScope();
+
+          lhsTargets.forEach((rawTgt, idx) => {
+            const tgt = classCtx ? rawTgt.replace(/\bself\./g, 'this.') : rawTgt;
+            const { declName, writeCode } = compilePyTargetWrite(
+              tgt,
+              `__tp[${idx}]`,
+              lineNo,
+              classCtx
+            );
+            if (declName && !scope.has(declName)) {
+              scope.add(declName);
+              decls.push(`var ${declName};`);
+            }
+            writes.push(writeCode);
+          });
+          return `${decls.join(' ')} { const __tp = ${rhsTuple}; ${writes.join(' ')} }`;
+        }
+
+        const lhsTarget = classCtx ? lhs.replace(/\bself\./g, 'this.') : lhs;
+        const rhsJs = pyExpr(rhs, lineNo, classCtx);
+        if (op === '//=') {
+          const curRead = pyExpr(lhs, lineNo, classCtx);
+          return compilePyTargetWrite(lhsTarget, `__py.floordiv(${curRead}, ${rhsJs})`, lineNo, classCtx).writeCode;
+        }
+        if (op === '%=') {
+          const curRead = pyExpr(lhs, lineNo, classCtx);
+          return compilePyTargetWrite(lhsTarget, `__py.mod(${curRead}, ${rhsJs})`, lineNo, classCtx).writeCode;
+        }
+        if (op === '*=') {
+          const curRead = pyExpr(lhs, lineNo, classCtx);
+          return compilePyTargetWrite(lhsTarget, `__py.mul(${curRead}, ${rhsJs})`, lineNo, classCtx).writeCode;
+        }
+        if (lhsTarget.includes('[')) {
+          const curRead = pyExpr(lhs, lineNo, classCtx);
+          const binOp = op.slice(0, -1);
+          return compilePyTargetWrite(lhsTarget, `((${curRead}) ${binOp} (${rhsJs}))`, lineNo, classCtx).writeCode;
+        }
+        return `${lhsTarget} ${op} (${rhsJs});`;
+      }
+
+      return `${pyExpr(s, lineNo, classCtx)};`;
+    };
+
     for (let i = 0; i < lines.length; i++) {
       const lineNo = i + 1;
       const raw = stripLineComment(lines[i], '#');
@@ -315,9 +499,10 @@ print("Max =", ans)`,
       }
 
       if (trimmed.startsWith('import ') || trimmed.startsWith('from ')) {
-        const importMod = trimmed.match(/^import\s+collections\b/);
-        if (importMod) {
+        if (/^import\s+collections\b/.test(trimmed)) {
           pushOut('var collections = __py;');
+        } else if (/^import\s+heapq\b/.test(trimmed)) {
+          pushOut('var heapq = __py.heapq;');
         } else {
           pushOut(`// ${trimmed}`);
         }
@@ -488,137 +673,8 @@ print("Max =", ans)`,
         continue;
       }
 
-      // `return` statements
-      if (trimmed === 'return') {
-        pushOut('return;');
-        continue;
-      }
-      if (trimmed.startsWith('return ')) {
-        const retBody = trimmed.slice(7).trim();
-        pushOut(`return ${compilePyExpr(retBody, lineNo, classCtx)};`);
-        continue;
-      }
-
-      if (trimmed === 'break' || trimmed === 'continue') {
-        pushOut(`${trimmed};`);
-        continue;
-      }
-
-      // Assignments (`x = ...`, `a[j], a[j+1] = a[j+1], a[j]`, `x //= 2`, `self.val = val`)
-      const assign = splitTopLevelAssign(trimmed);
-      if (assign) {
-        const { lhs, op, rhs } = assign;
-
-        if (op === '=') {
-          const lhsTargets = splitTopLevelPlainComma(lhs);
-          const rhsItems = splitTopLevelPlainComma(rhs);
-
-          // Single assignment target
-          if (lhsTargets.length === 1) {
-            const target = lhsTargets[0].replace(/^([A-Za-z_]\w*)\s*:\s*[^=]+$/, '$1').trim();
-            const rhsJs =
-              rhsItems.length > 1
-                ? `[${rhsItems.map((r) => pyExpr(r, lineNo, classCtx)).join(', ')}]`
-                : pyExpr(rhs, lineNo, classCtx);
-
-            if (/^[A-Za-z_]\w*$/.test(target)) {
-              const scope = currentScope();
-              if (!scope.has(target)) {
-                scope.add(target);
-                pushOut(`var ${target} = ${rhsJs};`);
-              } else {
-                pushOut(`${target} = ${rhsJs};`);
-              }
-            } else {
-              const mappedLhs = classCtx ? target.replace(/\bself\./g, 'this.') : target;
-              const { writeCode } = compilePyTargetWrite(mappedLhs, rhsJs, lineNo, classCtx);
-              pushOut(writeCode);
-            }
-            continue;
-          }
-
-          // Multi-target unpacking / swap (`a[j], a[j+1] = a[j+1], a[j]`, `a, b = b, a`)
-          const rhsTuple =
-            rhsItems.length > 1
-              ? `[${rhsItems.map((r) => compilePyExpr(r, lineNo, classCtx)).join(', ')}]`
-              : `Array.from(${compilePyExpr(rhs, lineNo, classCtx)})`;
-          const decls: string[] = [];
-          const writes: string[] = [];
-          const scope = currentScope();
-
-          lhsTargets.forEach((rawTgt, idx) => {
-            const tgt = classCtx ? rawTgt.replace(/\bself\./g, 'this.') : rawTgt;
-            const { declName, writeCode } = compilePyTargetWrite(
-              tgt,
-              `__tp[${idx}]`,
-              lineNo,
-              classCtx
-            );
-            if (declName && !scope.has(declName)) {
-              scope.add(declName);
-              decls.push(`var ${declName};`);
-            }
-            writes.push(writeCode);
-          });
-
-          pushOut(
-            `${decls.join(' ')} { const __tp = ${rhsTuple}; ${writes.join(' ')} }`
-          );
-          continue;
-        }
-
-        // Augmented assignments (`+=`, `-=`, `//=`, `%=`, `*=`, etc.)
-        const lhsTarget = classCtx ? lhs.replace(/\bself\./g, 'this.') : lhs;
-        const rhsJs = compilePyExpr(rhs, lineNo, classCtx);
-        if (op === '//=') {
-          const curRead = compilePyExpr(lhs, lineNo, classCtx);
-          const { writeCode } = compilePyTargetWrite(
-            lhsTarget,
-            `__py.floordiv(${curRead}, ${rhsJs})`,
-            lineNo,
-            classCtx
-          );
-          pushOut(writeCode);
-        } else if (op === '%=') {
-          const curRead = compilePyExpr(lhs, lineNo, classCtx);
-          const { writeCode } = compilePyTargetWrite(
-            lhsTarget,
-            `__py.mod(${curRead}, ${rhsJs})`,
-            lineNo,
-            classCtx
-          );
-          pushOut(writeCode);
-        } else if (op === '*=') {
-          const curRead = compilePyExpr(lhs, lineNo, classCtx);
-          const { writeCode } = compilePyTargetWrite(
-            lhsTarget,
-            `__py.mul(${curRead}, ${rhsJs})`,
-            lineNo,
-            classCtx
-          );
-          pushOut(writeCode);
-        } else {
-          // If subscript LHS (`cnt[c] += 1` or `a[-1] += 5`)
-          if (lhsTarget.includes('[')) {
-            const curRead = compilePyExpr(lhs, lineNo, classCtx);
-            const binOp = op.slice(0, -1);
-            const { writeCode } = compilePyTargetWrite(
-              lhsTarget,
-              `((${curRead}) ${binOp} (${rhsJs}))`,
-              lineNo,
-              classCtx
-            );
-            pushOut(writeCode);
-          } else {
-            pushOut(`${lhsTarget} ${op} (${rhsJs});`);
-          }
-        }
-        continue;
-      }
-
-      // Standalone expression (`print(...)`, `arr.append(x)`, `collections.deque()`, etc.)
-      const exprStmt = pyExpr(trimmed, lineNo, classCtx);
-      pushOut(`${exprStmt};`);
+      // Simple or semicolon-separated statements + inline `if cond: stmt` suites
+      pushOut(compileInlineSuite(trimmed, lineNo, classCtx));
     }
 
     let finalClosures = 0;

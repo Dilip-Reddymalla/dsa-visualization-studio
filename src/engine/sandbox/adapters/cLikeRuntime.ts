@@ -22,6 +22,30 @@ export function createCLikeRuntime(logFn: (...args: unknown[]) => void) {
       }
     );
 
+  const compareItem = (a: unknown, b: unknown): number => {
+    if (typeof a === 'number' && typeof b === 'number') return a - b;
+    if (Array.isArray(a) && Array.isArray(b)) {
+      const m = Math.min(a.length, b.length);
+      for (let i = 0; i < m; i++) {
+        const c = compareItem(a[i], b[i]);
+        if (c !== 0) return c;
+      }
+      return a.length - b.length;
+    }
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      const ao = a as Record<string, unknown>;
+      const bo = b as Record<string, unknown>;
+      if ('first' in ao && 'first' in bo) {
+        const c1 = compareItem(ao.first, bo.first);
+        if (c1 !== 0) return c1;
+        return compareItem(ao.second, bo.second);
+      }
+    }
+    const sa = String(a);
+    const sb = String(b);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  };
+
   class CppStack<T = unknown> {
     private items: T[] = [];
     get length() {
@@ -33,14 +57,24 @@ export function createCLikeRuntime(logFn: (...args: unknown[]) => void) {
     empty() {
       return this.items.length === 0;
     }
+    isEmpty() {
+      return this.items.length === 0;
+    }
     push(x: T) {
       this.items.push(structuredClone(x));
+      return x;
+    }
+    add(x: T) {
+      return this.push(x);
     }
     pop() {
       return this.items.pop();
     }
     top() {
       return this.items[this.items.length - 1];
+    }
+    peek() {
+      return this.top();
     }
     toJSON() {
       return this.items;
@@ -58,20 +92,149 @@ export function createCLikeRuntime(logFn: (...args: unknown[]) => void) {
     empty() {
       return this.items.length === 0;
     }
+    isEmpty() {
+      return this.items.length === 0;
+    }
     push(x: T) {
       this.items.push(structuredClone(x));
+      return true;
+    }
+    add(x: T) {
+      return this.push(x);
+    }
+    offer(x: T) {
+      return this.push(x);
+    }
+    push_back(x: T) {
+      return this.push(x);
+    }
+    addLast(x: T) {
+      return this.push(x);
+    }
+    push_front(x: T) {
+      this.items.unshift(structuredClone(x));
+    }
+    addFirst(x: T) {
+      this.push_front(x);
     }
     pop() {
       return this.items.shift();
     }
+    poll() {
+      return this.items.shift();
+    }
+    pollFirst() {
+      return this.items.shift();
+    }
+    pop_front() {
+      return this.items.shift();
+    }
+    pollLast() {
+      return this.items.pop();
+    }
+    pop_back() {
+      return this.items.pop();
+    }
     front() {
+      return this.items[0];
+    }
+    peek() {
+      return this.items[0];
+    }
+    peekFirst() {
       return this.items[0];
     }
     back() {
       return this.items[this.items.length - 1];
     }
+    peekLast() {
+      return this.items[this.items.length - 1];
+    }
     toJSON() {
       return this.items;
+    }
+  }
+
+  class CppPriorityQueue<T = unknown> {
+    private heap: T[] = [];
+    private cmp: (a: T, b: T) => number;
+
+    constructor(isMin = false, customCmp?: (a: T, b: T) => number) {
+      if (customCmp) {
+        this.cmp = customCmp;
+      } else {
+        this.cmp = isMin
+          ? (a, b) => compareItem(a, b)
+          : (a, b) => compareItem(b, a);
+      }
+    }
+
+    get length() {
+      return this.heap.length;
+    }
+    size() {
+      return this.heap.length;
+    }
+    empty() {
+      return this.heap.length === 0;
+    }
+    isEmpty() {
+      return this.heap.length === 0;
+    }
+    push(x: T) {
+      this.heap.push(structuredClone(x));
+      let i = this.heap.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (this.cmp(this.heap[i], this.heap[p]) < 0) {
+          const tmp = this.heap[i];
+          this.heap[i] = this.heap[p];
+          this.heap[p] = tmp;
+          i = p;
+        } else break;
+      }
+      return true;
+    }
+    offer(x: T) {
+      return this.push(x);
+    }
+    add(x: T) {
+      return this.push(x);
+    }
+    top(): T | undefined {
+      return this.heap[0];
+    }
+    peek(): T | undefined {
+      return this.heap[0];
+    }
+    pop(): T | undefined {
+      if (this.heap.length === 0) return undefined;
+      const top = this.heap[0];
+      const last = this.heap.pop()!;
+      if (this.heap.length > 0) {
+        this.heap[0] = last;
+        let i = 0;
+        const n = this.heap.length;
+        while (true) {
+          let best = i;
+          const l = 2 * i + 1;
+          const r = 2 * i + 2;
+          if (l < n && this.cmp(this.heap[l], this.heap[best]) < 0) best = l;
+          if (r < n && this.cmp(this.heap[r], this.heap[best]) < 0) best = r;
+          if (best === i) break;
+          const tmp = this.heap[i];
+          this.heap[i] = this.heap[best];
+          this.heap[best] = tmp;
+          i = best;
+        }
+      }
+      return top;
+    }
+    poll(): T | undefined {
+      return this.pop();
+    }
+    toJSON() {
+      return this.heap;
     }
   }
 
@@ -147,6 +310,13 @@ export function createCLikeRuntime(logFn: (...args: unknown[]) => void) {
     return undefined;
   };
 
+  const sort = <T>(arr: T[], cmpOrDesc?: boolean | ((a: T, b: T) => number)): T[] => {
+    if (typeof cmpOrDesc === 'function') {
+      return arr.sort(cmpOrDesc);
+    }
+    return arr.sort((a, b) => (cmpOrDesc ? compareItem(b, a) : compareItem(a, b)));
+  };
+
   const eq = (a: unknown, b: unknown): boolean => a === b;
 
   const printf = (fmt: string, ...args: unknown[]) => {
@@ -168,11 +338,17 @@ export function createCLikeRuntime(logFn: (...args: unknown[]) => void) {
     defaultMap,
     stack: () => new CppStack(),
     queue: () => new CppQueue(),
+    pq: (isMin = false, cmp?: (a: unknown, b: unknown) => number) =>
+      new CppPriorityQueue(isMin, cmp),
     set: () => new CppSet(),
     sb: (init?: unknown) => new JavaStringBuilder(init),
     getOrDef,
     remove,
+    sort,
     eq,
     printf,
+    isAlnum: (c: string) => /^[a-zA-Z0-9]$/.test(String(c)),
+    isAlpha: (c: string) => /^[a-zA-Z]$/.test(String(c)),
+    isDigit: (c: string) => /^[0-9]$/.test(String(c)),
   };
 }

@@ -33,8 +33,12 @@ const PY_BUILTINS = new Set([
   'chr',
   'print',
   'deque',
+  'OrderedDict',
   'defaultdict',
   'Counter',
+  'heapify',
+  'heappush',
+  'heappop',
 ]);
 
 const TWO_CHAR_OPS = new Set([
@@ -601,10 +605,8 @@ class PyParser {
           if (kwEntries.length > 0) {
             pos.push(`{ __pyKw: true, ${kwEntries.join(', ')} }`);
           }
-          if (expr === 'this') {
+          if (expr === 'this' || expr === '__py.math' || expr === '__py.heapq') {
             expr = `${expr}.${attr}(${pos.join(', ')})`;
-          } else if (expr === '__py.math') {
-            expr = `__py.math.${attr}(${pos.join(', ')})`;
           } else {
             expr = `__py.methodCall(${expr}, ${JSON.stringify(attr)}, [${pos.join(', ')}])`;
           }
@@ -722,6 +724,8 @@ class PyParser {
       if (t.value === 'None') return 'null';
       if (t.value === 'self' && this.classCtx) return 'this';
       if (t.value === 'math') return '__py.math';
+      if (t.value === 'heapq') return '__py.heapq';
+      if (t.value === 'inf') return 'Infinity';
       return t.value;
     }
 

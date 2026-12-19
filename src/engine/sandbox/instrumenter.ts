@@ -371,13 +371,13 @@ export function instrumentCustomCode(source: string): string {
 
         const alt = stmt.alternate as Record<string, unknown> | null;
         if (alt) {
-          if (alt.type === 'IfStatement' || alt.type === 'BlockStatement') {
+          if (alt.type === 'BlockStatement') {
             visitStatement(alt);
           } else {
             const aStart = alt.start as number;
             const aEnd = alt.end as number;
             emitPatch(aStart, aStart, 18, '{ ');
-            visitStatement(alt, true);
+            visitStatement(alt, alt.type !== 'IfStatement');
             emitPatch(aEnd, aEnd, 82, ' }');
           }
         }

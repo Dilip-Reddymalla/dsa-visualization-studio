@@ -372,7 +372,10 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
 
   class PyDeque extends Array<unknown> {
     constructor(init?: unknown) {
-      super(...(init !== undefined ? iterOf(init) : []));
+      super();
+      if (init !== undefined) {
+        for (const item of iterOf(init)) this.push(item);
+      }
     }
     append(x: unknown) {
       return this.push(x);
@@ -383,7 +386,82 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
     popleft() {
       return this.shift();
     }
+    peek() {
+      return this[0];
+    }
   }
+
+  class PyOrderedDict extends Map<unknown, unknown> {
+    move_to_end(key: unknown, last = true) {
+      if (!this.has(key)) return;
+      const val = this.get(key);
+      if (last) {
+        this.delete(key);
+        this.set(key, val);
+      } else {
+        const entries = Array.from(this.entries()).filter(([k]) => !eq(k, key));
+        this.clear();
+        this.set(key, val);
+        for (const [k, v] of entries) this.set(k, v);
+      }
+    }
+    popitem(kwOrLast?: unknown) {
+      const last =
+        kwOrLast && typeof kwOrLast === 'object' && '__pyKw' in (kwOrLast as object)
+          ? Boolean((kwOrLast as { last?: boolean }).last ?? true)
+          : kwOrLast === undefined
+            ? true
+            : Boolean(kwOrLast);
+      const entries = Array.from(this.entries());
+      if (entries.length === 0) throw new Error('dictionary is empty');
+      const target = last ? entries[entries.length - 1] : entries[0];
+      this.delete(target[0]);
+      return target;
+    }
+  }
+
+  const heapqMod = {
+    heapify: (heap: unknown[]) => {
+      heap.sort((a, b) => compareVals(a, b));
+      return heap;
+    },
+    heappush: (heap: unknown[], item: unknown) => {
+      heap.push(item);
+      let idxCur = heap.length - 1;
+      while (idxCur > 0) {
+        const parent = (idxCur - 1) >> 1;
+        if (compareVals(heap[idxCur], heap[parent]) < 0) {
+          const tmp = heap[idxCur];
+          heap[idxCur] = heap[parent];
+          heap[parent] = tmp;
+          idxCur = parent;
+        } else break;
+      }
+    },
+    heappop: (heap: unknown[]) => {
+      if (heap.length === 0) throw new Error('index out of range');
+      const top = heap[0];
+      const last = heap.pop()!;
+      if (heap.length > 0) {
+        heap[0] = last;
+        let idxCur = 0;
+        const n = heap.length;
+        while (true) {
+          let best = idxCur;
+          const l = 2 * idxCur + 1;
+          const r = 2 * idxCur + 2;
+          if (l < n && compareVals(heap[l], heap[best]) < 0) best = l;
+          if (r < n && compareVals(heap[r], heap[best]) < 0) best = r;
+          if (best === idxCur) break;
+          const tmp = heap[idxCur];
+          heap[idxCur] = heap[best];
+          heap[best] = tmp;
+          idxCur = best;
+        }
+      }
+      return top;
+    },
+  };
 
   let printBuffer = '';
   const print = (...args: unknown[]) => {
@@ -461,6 +539,39 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
     },
   };
 
+  const pyInt = (x: unknown) =>
+    typeof x === 'boolean' ? (x ? 1 : 0) : Math.trunc(Number(x));
+  const pyFloat = (x: unknown) => {
+    if (typeof x === 'string') {
+      const s = x.trim().toLowerCase();
+      if (s === 'inf' || s === '+inf' || s === 'infinity') return Infinity;
+      if (s === '-inf' || s === '-infinity') return -Infinity;
+    }
+    return Number(x);
+  };
+  const pySetCtor = (x?: unknown) => new Set(x === undefined ? [] : iterOf(x));
+  const pyListCtor = (x?: unknown) => (x === undefined ? [] : iterOf(x));
+
+  const createDefaultDict = (factory?: unknown) =>
+    new Proxy<Record<string, unknown>>(
+      {},
+      {
+        get(t, p) {
+          if (p === 'toJSON' || typeof p === 'symbol') return undefined;
+          const k = String(p);
+          if (!(k in t)) {
+            if (factory === pyInt) t[k] = 0;
+            else if (factory === pySetCtor) t[k] = new Set();
+            else if (typeof factory === 'function') t[k] = (factory as () => unknown)();
+            else t[k] = [];
+          }
+          return t[k];
+        },
+      }
+    );
+
+  const createOrderedDict = () => new PyOrderedDict();
+
   return {
     isTruthy,
     eq,
@@ -485,18 +596,8 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
     max,
     methodCall,
     deque: (init?: unknown) => new PyDeque(init),
-    defaultdict: () =>
-      new Proxy<Record<string, unknown>>(
-        {},
-        {
-          get(t, p) {
-            if (p === 'toJSON' || typeof p === 'symbol') return undefined;
-            const k = String(p);
-            if (!(k in t)) t[k] = [];
-            return t[k];
-          },
-        }
-      ),
+    OrderedDict: createOrderedDict,
+    defaultdict: createDefaultDict,
     Counter: (init?: unknown) => {
       const m: Record<string, number> = {};
       if (init !== undefined) {
@@ -510,6 +611,7 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
     print,
     flushPrint,
     math: mathMod,
+    heapq: heapqMod,
     builtins: {
       len,
       range,
@@ -525,9 +627,8 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
       abs: Math.abs,
       pow: Math.pow,
       round: (x: number, d = 0) => (d === 0 ? Math.round(x) : Number(x.toFixed(d))),
-      int: (x: unknown) =>
-        typeof x === 'boolean' ? (x ? 1 : 0) : Math.trunc(Number(x)),
-      float: (x: unknown) => Number(x),
+      int: pyInt,
+      float: pyFloat,
       str: (x: unknown) =>
         x === null || x === undefined
           ? 'None'
@@ -539,8 +640,8 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
                 ? JSON.stringify(x)
                 : String(x),
       bool: isTruthy,
-      list: (x?: unknown) => (x === undefined ? [] : iterOf(x)),
-      set: (x?: unknown) => new Set(x === undefined ? [] : iterOf(x)),
+      list: pyListCtor,
+      set: pySetCtor,
       dict: (x?: unknown) =>
         x && typeof x === 'object' ? { ...(x as Record<string, unknown>) } : {},
       tuple: (x?: unknown) => (x === undefined ? [] : iterOf(x)),
@@ -548,18 +649,11 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
       chr: (n: number) => String.fromCharCode(Number(n)),
       print,
       deque: (init?: unknown) => new PyDeque(init),
-      defaultdict: () =>
-        new Proxy<Record<string, unknown>>(
-          {},
-          {
-            get(t, p) {
-              if (p === 'toJSON' || typeof p === 'symbol') return undefined;
-              const k = String(p);
-              if (!(k in t)) t[k] = [];
-              return t[k];
-            },
-          }
-        ),
+      OrderedDict: createOrderedDict,
+      defaultdict: createDefaultDict,
+      heapify: heapqMod.heapify,
+      heappush: heapqMod.heappush,
+      heappop: heapqMod.heappop,
       Counter: (init?: unknown) => {
         const m: Record<string, number> = {};
         if (init !== undefined) {
