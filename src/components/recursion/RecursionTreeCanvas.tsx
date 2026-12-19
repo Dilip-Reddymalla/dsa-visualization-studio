@@ -23,6 +23,7 @@ import type {
   RecursionTraceStep,
   RecursionTreeNode,
 } from '@/engine/trace/types';
+import { classifyReturnValue } from '@/lib/returnStyle';
 import { cn } from '@/lib/utils';
 
 interface HierarchyDatum {
@@ -107,17 +108,6 @@ function computeNodeGeometry(label: string): {
     label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
   const boxWidth = Math.max(124, Math.min(310, displayLabel.length * 7.6 + 30));
   return { displayLabel, boxWidth };
-}
-
-function formatReturnBadgeText(node: RecursionTreeNode): string {
-  if (node.returnValue === undefined) return '';
-  const raw =
-    node.status === 'memo'
-      ? `MEMO ${node.returnValue}`
-      : node.status === 'pruned'
-        ? 'PRUNED'
-        : `=> ${node.returnValue}`;
-  return raw.length > 22 ? `${raw.slice(0, 21)}…` : raw;
 }
 
 interface RecursionTreeCanvasProps {
@@ -525,10 +515,11 @@ function TreeCanvasViewport({
           {nodes.map(({ id, x, y, boxWidth, displayLabel, node }) => {
             const isCurrent = step.activeNodeId === id;
             const style = STATUS_STYLE[node.status];
-            const retText = formatReturnBadgeText(node);
+            const retMeta = classifyReturnValue(node.status, node.returnValue);
+            const retText = retMeta?.text ?? '';
             const retBadgeWidth = retText
-              ? Math.max(58, Math.min(184, retText.length * 6.4 + 18))
-              : 58;
+              ? Math.max(54, Math.min(184, retText.length * 6.4 + 18))
+              : 54;
 
             return (
               <motion.g
@@ -586,15 +577,19 @@ function TreeCanvasViewport({
                 </text>
 
                 {/* Return value or status badge */}
-                {retText && (
-                  <g transform="translate(0, 15)">
+                {retMeta && (
+                  <g
+                    transform="translate(0, 15)"
+                    data-return-badge="true"
+                    data-return-kind={retMeta.kind}
+                  >
                     <rect
                       x={-retBadgeWidth / 2}
                       y={-8}
                       width={retBadgeWidth}
                       height={16}
                       rx={8}
-                      fill={style.badge}
+                      fill={retMeta.bg}
                     />
                     <text
                       textAnchor="middle"
@@ -602,7 +597,7 @@ function TreeCanvasViewport({
                       fontSize={9.5}
                       fontWeight={700}
                       fontFamily="JetBrains Mono, monospace"
-                      fill={style.badgeText}
+                      fill={retMeta.fg}
                     >
                       {retText}
                     </text>
@@ -614,27 +609,53 @@ function TreeCanvasViewport({
         </g>
       </svg>
 
-      {/* Bottom-Left Semantic Legend */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]/85 px-2.5 py-1.5 text-[10px] backdrop-blur-md">
-        {[
-          { label: 'Active', color: 'var(--dsa-active)' },
-          { label: 'Waiting', color: 'var(--dsa-waiting)' },
-          { label: 'Base', color: 'var(--dsa-base)' },
-          { label: 'Memo Hit', color: 'var(--dsa-memo)' },
-          { label: 'Returned', color: 'var(--dsa-returned)' },
-          { label: 'Pruned', color: 'var(--dsa-pruned)' },
-        ].map((item) => (
-          <span key={item.label} className="inline-flex items-center gap-1 text-[var(--muted-foreground)]">
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{ backgroundColor: item.color }}
-            />
-            {item.label}
+      {/* Bottom Semantic & Return-Type Legends */}
+      <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]/85 px-2.5 py-1.5 text-[10px] backdrop-blur-md">
+          {[
+            { label: 'Active', color: 'var(--dsa-active)' },
+            { label: 'Waiting', color: 'var(--dsa-waiting)' },
+            { label: 'Base', color: 'var(--dsa-base)' },
+            { label: 'Memo Hit', color: 'var(--dsa-memo)' },
+            { label: 'Returned', color: 'var(--dsa-returned)' },
+            { label: 'Pruned', color: 'var(--dsa-pruned)' },
+          ].map((item) => (
+            <span key={item.label} className="inline-flex items-center gap-1 text-[var(--muted-foreground)]">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: item.color }}
+              />
+              {item.label}
+            </span>
+          ))}
+          <span className="hidden md:inline-flex items-center gap-1 text-[var(--muted-foreground)] border-l border-[var(--border)] pl-2">
+            <Crosshair className="h-3 w-3" /> {Math.round(zoom * 100)}%
           </span>
-        ))}
-        <span className="hidden md:inline-flex items-center gap-1 text-[var(--muted-foreground)] border-l border-[var(--border)] pl-2">
-          <Crosshair className="h-3 w-3" /> {Math.round(zoom * 100)}%
-        </span>
+        </div>
+
+        <div className="hidden sm:flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)]/85 px-2.5 py-1.5 text-[10px] backdrop-blur-md">
+          <span className="text-[var(--muted-foreground)] font-medium">Return:</span>
+          {[
+            { label: 'true', color: 'var(--ret-true)' },
+            { label: 'false', color: 'var(--ret-false)' },
+            { label: 'void', color: 'var(--ret-void)' },
+            { label: 'null', color: 'var(--ret-null)' },
+            { label: 'num', color: 'var(--ret-num)' },
+            { label: '[ ]', color: 'var(--ret-arr)' },
+            { label: 'str', color: 'var(--ret-str)' },
+          ].map((item) => (
+            <span
+              key={item.label}
+              className="inline-flex items-center gap-1 font-mono text-[var(--muted-foreground)]"
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: item.color }}
+              />
+              {item.label}
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   );

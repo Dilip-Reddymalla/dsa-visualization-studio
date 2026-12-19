@@ -38,6 +38,22 @@
   --syn-op: #89ddff;
   --syn-comment: #64748b;
   --syn-var: #e2e8f0;
+
+  /* Semantic Return Value Badge Tokens (shared across dark themes) */
+  --ret-true: #10b981;
+  --ret-true-fg: #042f2e;
+  --ret-false: #f43f5e;
+  --ret-false-fg: #ffffff;
+  --ret-void: #64748b;
+  --ret-void-fg: #f8fafc;
+  --ret-null: #8b5cf6;
+  --ret-null-fg: #ffffff;
+  --ret-num: #6366f1;
+  --ret-num-fg: #ffffff;
+  --ret-arr: #0ea5e9;
+  --ret-arr-fg: #082f49;
+  --ret-str: #14b8a6;
+  --ret-str-fg: #042f2e;
 }
 
 :root[data-theme="catppuccin-mocha"] {
@@ -137,6 +153,22 @@
   --syn-op: #0369a1;
   --syn-comment: #78716c;
   --syn-var: #111827;
+
+  /* Light theme high-contrast Return Value Badge Tokens */
+  --ret-true: #15803d;
+  --ret-true-fg: #ffffff;
+  --ret-false: #e11d48;
+  --ret-false-fg: #ffffff;
+  --ret-void: #475569;
+  --ret-void-fg: #ffffff;
+  --ret-null: #7c3aed;
+  --ret-null-fg: #ffffff;
+  --ret-num: #4f46e5;
+  --ret-num-fg: #ffffff;
+  --ret-arr: #0284c7;
+  --ret-arr-fg: #ffffff;
+  --ret-str: #0d9488;
+  --ret-str-fg: #ffffff;
 }
 
 /* Clip-path radial View Transition reveal when switching themes */

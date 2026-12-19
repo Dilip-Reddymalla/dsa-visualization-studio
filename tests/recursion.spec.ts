@@ -292,5 +292,26 @@ log("res =", computeFibonacciMemoizedSequence(4));`);
   await page.getByTestId('tree-close-fullscreen-btn').click();
   await expect(modal).toBeHidden();
 
+  // Verify distinct colors for true, false, void, and null return badges
+  await page.getByRole('button', { name: 'Edit Code' }).click();
+  await page.getByTestId('custom-code-textarea').fill(`function checkOk(n) { return n > 0; }
+function getNull() { return null; }
+function runVoid() { checkOk(1); checkOk(-1); getNull(); }
+runVoid();`);
+  await page.getByTestId('run-custom-code-btn').click();
+  await page.getByRole('button', { name: 'Jump to last step' }).click();
+
+  const distinctReturnFills = await page.evaluate(() => {
+    const kinds = ['true', 'false', 'void', 'null'];
+    const colors = new Set<string>();
+    for (const k of kinds) {
+      const el = document.querySelector(`[data-testid="recursion-tree-canvas"] [data-return-badge="true"][data-return-kind="${k}"] rect`);
+      if (!el) return -1;
+      colors.add(getComputedStyle(el).fill);
+    }
+    return colors.size;
+  });
+  expect(distinctReturnFills).toBe(4);
+
   expect(errors).toEqual([]);
 });

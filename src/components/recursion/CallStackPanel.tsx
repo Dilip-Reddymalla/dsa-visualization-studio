@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import type { CallStackFrame, RecursionTreeNode } from '@/engine/trace/types';
+import { classifyReturnValue } from '@/lib/returnStyle';
 import { cn } from '@/lib/utils';
 
 interface CallStackPanelProps {
@@ -77,8 +78,10 @@ export function CallStackPanel({
             </div>
 
             {studyNodes.map((node) => {
-              const retLabel =
-                node.returnValue !== undefined ? String(node.returnValue) : 'void';
+              const retMeta = classifyReturnValue(
+                node.status,
+                node.returnValue ?? 'void'
+              )!;
               return (
                 <button
                   key={node.id}
@@ -98,20 +101,34 @@ export function CallStackPanel({
                     </div>
 
                     {node.status === 'pruned' ? (
-                      <Badge variant="pruned" className="text-[10px] shrink-0">
+                      <Badge
+                        variant="pruned"
+                        data-return-kind="pruned"
+                        className="text-[10px] shrink-0"
+                      >
                         <XCircle className="h-2.5 w-2.5" /> Pruned
                       </Badge>
                     ) : node.status === 'memo' ? (
-                      <Badge variant="memo" className="text-[10px] shrink-0">
-                        <Sparkles className="h-2.5 w-2.5" /> Memo ↳ {retLabel}
-                      </Badge>
-                    ) : node.status === 'base' ? (
-                      <Badge variant="base" className="text-[10px] shrink-0">
-                        <CheckCircle2 className="h-2.5 w-2.5" /> Base ↳ {retLabel}
+                      <Badge
+                        variant="memo"
+                        data-return-kind="memo"
+                        className="text-[10px] shrink-0"
+                      >
+                        <Sparkles className="h-2.5 w-2.5" /> {retMeta.compactText}
                       </Badge>
                     ) : (
-                      <Badge variant="returned" className="text-[10px] shrink-0">
-                        <CornerUpLeft className="h-2.5 w-2.5" /> ↳ {retLabel}
+                      <Badge
+                        variant="default"
+                        data-return-kind={retMeta.kind}
+                        style={retMeta.badgeStyle}
+                        className="text-[10px] shrink-0"
+                      >
+                        {node.status === 'base' ? (
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                        ) : (
+                          <CornerUpLeft className="h-2.5 w-2.5" />
+                        )}
+                        {node.status === 'base' ? `Base ${retMeta.compactText}` : retMeta.compactText}
                       </Badge>
                     )}
                   </div>
