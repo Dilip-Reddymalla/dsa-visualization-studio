@@ -65,7 +65,7 @@ export function CodeStepsPanel({
         </div>
 
         {!hideLanguageSwitcher && (
-          <div className="flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+          <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
             {LANG_OPTIONS.map((opt) => {
               const active = language === opt.id;
               return (

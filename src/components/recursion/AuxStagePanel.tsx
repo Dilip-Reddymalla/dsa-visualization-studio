@@ -83,7 +83,7 @@ export function AuxStagePanel({ aux }: AuxStagePanelProps) {
               <Badge variant="muted">{aux.n} Disks</Badge>
             )}
           </div>
-          <div className="grid grid-cols-3 gap-3 p-3.5">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3 p-2.5 sm:p-3.5">
             {(['A', 'B', 'C'] as const).map((peg) => {
               const stack = aux.pegs[peg];
               return (
@@ -185,8 +185,8 @@ export function AuxStagePanel({ aux }: AuxStagePanelProps) {
               </Badge>
             )}
           </div>
-          <div className="p-3.5">
-            <div className="flex items-end justify-center gap-1.5 h-24">
+          <div className="p-3 sm:p-3.5 overflow-x-auto">
+            <div className="flex items-end justify-center gap-1.5 h-24 min-w-max sm:min-w-0">
               {aux.array.map((val, idx) => {
                 const inMerged =
                   aux.mergedRange && idx >= aux.mergedRange[0] && idx <= aux.mergedRange[1];

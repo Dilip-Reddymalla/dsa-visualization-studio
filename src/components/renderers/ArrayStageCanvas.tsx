@@ -31,8 +31,8 @@ export function ArrayStageCanvas({ step, title }: ArrayStageCanvasProps) {
         </div>
       </div>
 
-      <div className="flex-1 flex flex-col justify-center px-6 py-8">
-        <div className="flex items-end justify-center gap-2.5 h-60">
+      <div className="flex-1 flex flex-col justify-center px-3 sm:px-6 py-6 sm:py-8 overflow-x-auto">
+        <div className="flex items-end justify-center gap-2 sm:gap-2.5 min-w-max sm:min-w-0 h-52 sm:h-60 mx-auto sm:mx-0">
           {step.array.map((val, idx) => {
             const isSorted = step.sorted.includes(idx);
             const isSwapping = step.swapping.includes(idx);
@@ -48,7 +48,7 @@ export function ArrayStageCanvas({ step, title }: ArrayStageCanvasProps) {
             return (
               <div
                 key={idx}
-                className="flex flex-col items-center justify-end flex-1 max-w-14 h-full gap-1.5"
+                className="flex flex-col items-center justify-end w-9 sm:w-auto sm:flex-1 sm:max-w-14 h-full gap-1.5"
               >
                 <motion.div
                   layout

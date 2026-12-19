@@ -341,7 +341,7 @@ export function RecursionTreeCanvas({
 
       {/* Interactive SVG Layer */}
       <svg
-        className={cn('h-full w-full', isDragging ? 'cursor-grabbing' : 'cursor-grab')}
+        className={cn('h-full w-full touch-none', isDragging ? 'cursor-grabbing' : 'cursor-grab')}
       >
         <defs>
           <marker

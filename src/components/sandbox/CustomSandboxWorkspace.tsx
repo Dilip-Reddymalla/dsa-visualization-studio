@@ -280,7 +280,7 @@ export function CustomSandboxWorkspace() {
       {/* Main Split Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
         {/* Left: Multi-Array / Matrix / String / Map / Scalar Visualizer + Call Tree + Console */}
-        <section className="lg:col-span-7 flex flex-col gap-3">
+        <section className="lg:col-span-7 flex flex-col gap-3 min-w-0">
           <MultiStateVisualizer
             arrays={activeVisuals.arrays}
             strings={activeVisuals.strings}
@@ -290,7 +290,7 @@ export function CustomSandboxWorkspace() {
             pointerEntries={pointerEntries}
           />
 
-          <div className={isSmallCallTree ? 'h-[240px]' : 'h-[380px] xl:h-[440px]'}>
+          <div className={isSmallCallTree ? 'h-[220px] sm:h-[240px]' : 'h-[300px] sm:h-[380px] xl:h-[440px]'}>
             {currentStep ? (
               <RecursionTreeCanvas
                 step={currentStep}
@@ -345,7 +345,7 @@ export function CustomSandboxWorkspace() {
         </section>
 
         {/* Right: Directly Editable Code / Step Trace + Custom Input JSON + Call Stack */}
-        <section className="lg:col-span-5 flex flex-col gap-3">
+        <section className="lg:col-span-5 flex flex-col gap-3 min-w-0">
           {editorMode === 'edit' || !currentStep ? (
             <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden flex flex-col">
               <div className="flex items-center justify-between border-b border-[var(--border)] px-3.5 py-2 bg-[var(--surface-subtle)]">
@@ -431,9 +431,9 @@ export function CustomSandboxWorkspace() {
         </section>
       </div>
 
-      {/* Sticky Playback Dock */}
+      {/* Sticky Playback Dock on desktop, natural flow on mobile */}
       {currentStep && (
-        <div className="sticky bottom-3 z-30">
+        <div className="lg:sticky lg:bottom-3 z-30">
           <PlaybackDock
             metrics={{
               items: [

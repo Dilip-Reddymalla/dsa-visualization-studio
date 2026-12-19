@@ -26,9 +26,9 @@ export function ConceptFlipModal({ algorithm, memoized }: ConceptFlipModalProps)
           <span className="hidden sm:inline">Complexity Card</span>
         </Button>
       </DialogTrigger>
-      <DialogContent className="bg-transparent border-0 shadow-none p-0 max-w-lg">
+      <DialogContent className="bg-transparent border-0 shadow-none p-0 max-w-lg overflow-visible">
         <div
-          className="relative w-full h-[360px] cursor-pointer"
+          className="relative w-full h-[410px] sm:h-[360px] cursor-pointer"
           style={{ perspective: '1200px' }}
           onClick={() => setFlipped((f) => !f)}
           role="button"

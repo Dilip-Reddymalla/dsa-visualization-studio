@@ -87,39 +87,42 @@ export function StudioHeader({
   };
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 shadow-sm">
-      {/* Left: Sidebar Toggle + Global DSA Brand + View Mode Tabs */}
-      <div className="flex flex-wrap items-center gap-2.5">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={onToggleSidebar}
-              aria-label="Toggle DSA sidebar"
-            >
-              <PanelLeft className="h-4 w-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Toggle DSA Navigator</TooltipContent>
-        </Tooltip>
+    <header className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-2.5 sm:px-3.5 py-2 shadow-sm">
+      {/* Top / Left: Sidebar Toggle + Global DSA Brand + View Mode Tabs */}
+      <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 sm:gap-2.5">
+        <div className="flex items-center gap-2">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                data-testid="sidebar-toggle-btn"
+                onClick={onToggleSidebar}
+                aria-label="Toggle DSA sidebar"
+              >
+                <PanelLeft className="h-4 w-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Toggle DSA Navigator</TooltipContent>
+          </Tooltip>
 
-        <div className="flex items-center gap-2.5 pr-2 border-r border-[var(--border)]">
-          <StudioLogo size={34} />
-          <div>
-            <h1 className="font-display text-sm font-bold leading-tight tracking-tight">
-              DSA Visualization Studio
-            </h1>
-            <p className="text-[10px] text-[var(--muted-foreground)]">
-              All Data Structures & Algorithms · Frontend-Only
-            </p>
+          <div className="flex items-center gap-2 sm:pr-2 sm:border-r border-[var(--border)]">
+            <StudioLogo size={32} />
+            <div>
+              <h1 className="font-display text-xs sm:text-sm font-bold leading-tight tracking-tight">
+                DSA Visualization Studio
+              </h1>
+              <p className="hidden sm:block text-[10px] text-[var(--muted-foreground)]">
+                All Data Structures & Algorithms · Frontend-Only
+              </p>
+            </div>
           </div>
         </div>
 
         {/* Top-Level Navigation Switcher */}
         <nav
           aria-label="Studio mode"
-          className="flex items-center gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5"
+          className="flex w-full sm:w-auto items-center justify-between sm:justify-start gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5"
         >
           {(
             [
@@ -137,7 +140,7 @@ export function StudioHeader({
                 data-view-tab={tab.id}
                 onClick={() => onSetViewMode(tab.id)}
                 className={cn(
-                  'relative inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  'relative flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
                   active
                     ? 'text-[var(--primary-foreground)]'
                     : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
@@ -162,18 +165,27 @@ export function StudioHeader({
           size="sm"
           onClick={onOpenCommandPalette}
           data-testid="cmd-k-btn"
-          className="text-[var(--muted-foreground)]"
+          className="hidden sm:inline-flex text-[var(--muted-foreground)]"
         >
           <Search className="h-3.5 w-3.5" />
           <span className="hidden md:inline">Jump to DSA...</span>
-          <kbd className="hidden sm:inline rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] border border-[var(--border)]">
+          <kbd className="hidden md:inline rounded bg-[var(--surface-elevated)] px-1.5 py-0.5 font-mono text-[10px] border border-[var(--border)]">
             Ctrl+K
           </kbd>
         </Button>
       </div>
 
-      {/* Right: Contextual Parameters + Custom Array Input + Theme + Actions */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Bottom / Right: Contextual Parameters + Custom Array Input + Theme + Actions */}
+      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2">
+        <Button
+          variant="outline"
+          size="icon-sm"
+          onClick={onOpenCommandPalette}
+          aria-label="Search DSA concepts"
+          className="sm:hidden text-[var(--muted-foreground)]"
+        >
+          <Search className="h-3.5 w-3.5" />
+        </Button>
         {viewMode === 'studio' && recDef && (
           <>
             <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1">

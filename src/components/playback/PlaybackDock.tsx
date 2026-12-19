@@ -55,11 +55,11 @@ export function PlaybackDock({
   return (
     <div
       data-testid="playback-dock"
-      className="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)]/95 px-4 py-2.5 shadow-lg backdrop-blur-md"
+      className="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)]/95 px-3 py-2 sm:px-4 sm:py-2.5 shadow-lg backdrop-blur-md"
     >
       <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
         {/* Transport Controls */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -155,7 +155,7 @@ export function PlaybackDock({
         </div>
 
         {/* Scrubber */}
-        <div className="flex flex-1 items-center gap-3 min-w-[200px] lg:max-w-md">
+        <div className="flex flex-1 items-center gap-2.5 w-full min-w-0 lg:max-w-md">
           <span className="font-mono text-[11px] text-[var(--muted-foreground)] shrink-0">
             Step{' '}
             <span className="text-[var(--foreground)] font-semibold">

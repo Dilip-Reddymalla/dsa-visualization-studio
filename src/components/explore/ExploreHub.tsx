@@ -63,7 +63,7 @@ function TopicFlipCard({
   return (
     <div
       data-topic-card={concept.id}
-      className="relative min-h-[244px] cursor-pointer"
+      className="relative min-h-[268px] sm:min-h-[244px] cursor-pointer"
       style={{ perspective: '1100px' }}
       onClick={() => setFlipped((f) => !f)}
     >
@@ -71,7 +71,7 @@ function TopicFlipCard({
         animate={{ rotateY: flipped ? 180 : 0 }}
         transition={{ type: 'spring', stiffness: 260, damping: 24 }}
         style={{ transformStyle: 'preserve-3d' }}
-        className="relative h-full min-h-[244px] w-full"
+        className="relative h-full min-h-[268px] sm:min-h-[244px] w-full"
       >
         {/* Front */}
         <div
@@ -186,10 +186,10 @@ export function ExploreHub({
   return (
     <div
       data-testid="explore-hub"
-      className="flex-1 min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] p-5 space-y-7"
+      className="flex-1 min-w-0 rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3 sm:p-5 space-y-5 sm:space-y-7"
     >
       {/* 1. Hero + Telemetry Overview */}
-      <section className="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-6 shadow-sm space-y-5">
+      <section className="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-4 sm:p-6 shadow-sm space-y-4 sm:space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="max-w-2xl">
             <div className="flex items-center gap-3">

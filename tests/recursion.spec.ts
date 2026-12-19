@@ -78,15 +78,19 @@ test('DSA Studio: scrollable layout, visible N-Queens board, and 4-language Cust
 
   // Switch Custom Sandbox across C++, Python, and Java with the single clean example
   await page.locator('[data-sandbox-lang="cpp"]').click();
+  await expect(page.getByTestId('run-custom-code-btn')).toBeEnabled();
   await page.getByTestId('run-custom-code-btn').click();
+  await expect(page.getByTestId('run-custom-code-btn')).toBeEnabled();
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.getByText('Max = 18')).toBeVisible();
 
   await page.locator('[data-sandbox-lang="py"]').click();
+  await expect(page.getByTestId('run-custom-code-btn')).toBeEnabled();
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.getByText('Max = 18')).toBeVisible();
 
   await page.locator('[data-sandbox-lang="java"]').click();
+  await expect(page.getByTestId('run-custom-code-btn')).toBeEnabled();
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.getByText('Max = 18')).toBeVisible();
 
@@ -114,6 +118,7 @@ int main() {
     return 0;
 }`);
   await page.getByTestId('run-custom-code-btn').click();
+  await expect(page.getByTestId('custom-code-textarea')).toBeHidden();
   await expect(page.getByTestId('sandbox-array-stage')).toBeVisible();
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.getByText('Maximum Contiguous Subarray Sum: 6')).toBeVisible();
@@ -130,10 +135,64 @@ int main() {
 }
 log("Keys =", pairMerge([3, 8, 1], [10, 20, 30]));`);
   await page.getByTestId('run-custom-code-btn').click();
+  await expect(page.getByTestId('custom-code-textarea')).toBeHidden();
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.locator('[data-array-label="a"]')).toBeVisible();
   await expect(page.locator('[data-array-label="b"]')).toBeVisible();
   await expect(page.locator('[data-map-label="seen"]')).toBeVisible();
+
+  expect(errors).toEqual([]);
+});
+
+test('Responsive layout across Mobile (375x812) and Tablet (768x1024) with Mobile DSA Drawer and zero overflow', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+
+  // Mobile 375x812
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/');
+  await expect(page.getByTestId('explore-hub')).toBeVisible();
+
+  const homeOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1
+  );
+  expect(homeOverflow).toBe(false);
+
+  // Open mobile drawer and navigate to N-Queens
+  await page.getByTestId('sidebar-toggle-btn').click();
+  await expect(page.getByTestId('mobile-dsa-drawer')).toBeVisible();
+  await page.getByTestId('mobile-dsa-drawer').locator('[data-sidebar-concept="nQueens"]').click();
+  await expect(page.getByTestId('mobile-dsa-drawer')).toBeHidden();
+
+  const board = page.getByTestId('nqueens-board');
+  await board.scrollIntoViewIfNeeded();
+  await expect(board).toBeVisible();
+
+  const studioOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1
+  );
+  expect(studioOverflow).toBe(false);
+
+  // Check Custom Sandbox on mobile
+  await page.locator('[data-view-tab="sandbox"]').click();
+  await expect(page.getByTestId('custom-sandbox-workspace')).toBeVisible();
+  const sandboxOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1
+  );
+  expect(sandboxOverflow).toBe(false);
+
+  // Tablet 768x1024
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.locator('[data-view-tab="explore"]').click();
+  const tabletOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 1
+  );
+  expect(tabletOverflow).toBe(false);
 
   expect(errors).toEqual([]);
 });
