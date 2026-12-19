@@ -1,10 +1,6 @@
+import { transform } from 'sucrase';
+import { SandboxError } from '../errors';
 import type { LanguageAdapter } from '../types';
-import {
-  splitTopLevelCommaList,
-  stripCBlockCommentsLineAligned,
-  stripLineComment,
-  validateDelimitersAndQuotes,
-} from '../utils/lexerUtils';
 
 export const jsAdapter: LanguageAdapter = {
   id: 'js',
@@ -20,37 +16,27 @@ export const jsAdapter: LanguageAdapter = {
 
 const ans = maxValue(input.arr);
 log("Max =", ans);`,
-  validateSyntax: (source) => validateDelimitersAndQuotes(source, '//'),
   transpileToJs: (source) => {
-    return stripCBlockCommentsLineAligned(source)
-      .split(/\r?\n/)
-      .map((rawLine) => {
-        const line = stripLineComment(rawLine, '//');
-        if (!line.trim()) return '';
+    let js: string;
+    try {
+      js = transform(source, {
+        transforms: ['typescript'],
+        disableESTransforms: true,
+      }).code;
+    } catch (err) {
+      const e = err as { message?: string; loc?: { line?: number; column?: number } };
+      throw new SandboxError(
+        e.message ?? 'Invalid TypeScript syntax',
+        'syntax',
+        e.loc?.line,
+        e.loc?.column
+      );
+    }
 
-        // Strip TypeScript parameter and return types on function declarations
-        let out = line.replace(
-          /^(\s*function\s+[A-Za-z_]\w*\s*)\(([^)]*)\)\s*(?::\s*[^{]+)?(\{.*)$/,
-          (_m, fnHead, params: string, brace: string) => {
-            const cleanParams = splitTopLevelCommaList(params)
-              .map((p) => p.replace(/:\s*[^=]+(?==|$)/, '').trim())
-              .filter(Boolean)
-              .join(', ');
-            return `${fnHead}(${cleanParams}) ${brace}`;
-          }
-        );
-
-        // Strip TypeScript variable annotations like `const seen: Record<number, number> = {};`
-        out = out.replace(/^(\s*(?:const|let|var)\s+[A-Za-z_]\w*)\s*:\s*[^=]+=/, '$1 =');
-
-        // Upgrade `for (const x of arr)` -> `for (let [__ptr_x, x] of Array.from(arr)...)` for bar highlighting
-        out = out.replace(
-          /^(\s*)for\s*\(\s*(?:const|let|var)\s+([A-Za-z_]\w*)\s+of\s+(.+)\)\s*\{/,
-          '$1for (let [__ptr_$2, $2] of Array.from($3).map((__v, __k) => [__k, __v])) {'
-        );
-
-        return out;
-      })
-      .join('\n');
+    // Track single-variable `for (const/let x of arr)` index pointer automatically
+    return js.replace(
+      /^(\s*)for\s*\(\s*(?:const|let|var)\s+([A-Za-z_]\w*)\s+of\s+(.+)\)\s*\{/gm,
+      '$1for (let [__ptr_$2, $2] of Array.from($3).map((__v, __k) => [__k, __v])) {'
+    );
   },
 };

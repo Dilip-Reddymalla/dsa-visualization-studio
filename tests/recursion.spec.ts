@@ -78,24 +78,29 @@ test('DSA Studio: scrollable layout, visible N-Queens board, and 4-language Cust
 
   // Switch Custom Sandbox across C++, Python, and Java with the single clean example
   await page.locator('[data-sandbox-lang="cpp"]').click();
-  await expect(page.getByTestId('run-custom-code-btn')).toBeEnabled();
-  await page.getByTestId('run-custom-code-btn').click();
-  await expect(page.getByTestId('run-custom-code-btn')).toBeEnabled();
+  await expect(page.getByTestId('run-custom-code-btn')).toContainText('Run & Trace');
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.getByText('Max = 18')).toBeVisible();
+  await expect(page.getByTestId('call-stack-study-banner')).toBeVisible();
+  await expect(page.getByTestId('call-stack-study-frame').first()).toBeVisible();
 
   await page.locator('[data-sandbox-lang="py"]').click();
-  await expect(page.getByTestId('run-custom-code-btn')).toBeEnabled();
+  await expect(page.getByTestId('run-custom-code-btn')).toContainText('Run & Trace');
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.getByText('Max = 18')).toBeVisible();
+  await expect(page.getByTestId('call-stack-study-banner')).toBeVisible();
+  await expect(page.getByTestId('call-stack-study-frame').first()).toBeVisible();
 
   await page.locator('[data-sandbox-lang="java"]').click();
-  await expect(page.getByTestId('run-custom-code-btn')).toBeEnabled();
+  await expect(page.getByTestId('run-custom-code-btn')).toContainText('Run & Trace');
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.getByText('Max = 18')).toBeVisible();
+  await expect(page.getByTestId('call-stack-study-banner')).toBeVisible();
+  await expect(page.getByTestId('call-stack-study-frame').first()).toBeVisible();
 
   // Paste full C++ Kadane's algorithm -> verifies auto-detected Array Stage + live variables + output
   await page.locator('[data-sandbox-lang="cpp"]').click();
+  await expect(page.getByTestId('run-custom-code-btn')).toContainText('Run & Trace');
   await page.getByRole('button', { name: 'Edit Code' }).click();
   await page.getByTestId('custom-code-textarea').fill(`#include <iostream>
 #include <vector>
@@ -119,12 +124,14 @@ int main() {
 }`);
   await page.getByTestId('run-custom-code-btn').click();
   await expect(page.getByTestId('custom-code-textarea')).toBeHidden();
-  await expect(page.getByTestId('sandbox-array-stage')).toBeVisible();
+  await expect(page.locator('[data-array-label="nums"]')).toBeVisible();
+  await expect(page.getByTestId('run-custom-code-btn')).toContainText('Run & Trace');
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.getByText('Maximum Contiguous Subarray Sum: 6')).toBeVisible();
 
   // Test Multi-Array + HashMap simultaneous visualization in JS/TS mode
   await page.locator('[data-sandbox-lang="js"]').click();
+  await expect(page.getByTestId('run-custom-code-btn')).toContainText('Run & Trace');
   await page.getByRole('button', { name: 'Edit Code' }).click();
   await page.getByTestId('custom-code-textarea').fill(`function pairMerge(a, b) {
   const seen = {};
@@ -136,6 +143,7 @@ int main() {
 log("Keys =", pairMerge([3, 8, 1], [10, 20, 30]));`);
   await page.getByTestId('run-custom-code-btn').click();
   await expect(page.getByTestId('custom-code-textarea')).toBeHidden();
+  await expect(page.getByTestId('run-custom-code-btn')).toContainText('Run & Trace');
   await page.getByRole('button', { name: 'Jump to last step' }).click();
   await expect(page.locator('[data-array-label="a"]')).toBeVisible();
   await expect(page.locator('[data-array-label="b"]')).toBeVisible();

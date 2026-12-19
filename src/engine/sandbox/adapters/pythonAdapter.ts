@@ -1,248 +1,23 @@
+import { sanitizeStrictIdentifiers } from '../jsSyntax';
 import type { LanguageAdapter } from '../types';
 import {
-  replaceMathBuiltins,
+  countDelimitersOutsideStrings,
   splitTopLevelCommaList,
   stripLineComment,
   validateDelimitersAndQuotes,
 } from '../utils/lexerUtils';
+import { compilePyExpr, compilePyTargetWrite } from './pyExpr';
 
-/**
- * Scanner-based Python f-string converter (handles nested `{...}`, quotes,
- * format specifiers like `{x:.2f}`, and escapes backticks/`${` safely).
- */
-function convertPythonFStrings(input: string, convertSubExpr: (e: string) => string): string {
-  let out = '';
-  let i = 0;
-
-  while (i < input.length) {
-    const ch = input[i];
-    const next = input[i + 1];
-
-    // Match f"..." or f'...' (or rf"..." / fr"...")
-    const isFPrefix =
-      (ch === 'f' || ch === 'F') &&
-      (next === '"' || next === "'") &&
-      (i === 0 || !/[A-Za-z0-9_]/.test(input[i - 1]));
-
-    if (isFPrefix) {
-      const quote = next;
-      i += 2; // skip f and opening quote
-      let body = '';
-
-      while (i < input.length) {
-        const c = input[i];
-        if (c === '\\' && i + 1 < input.length) {
-          body += c + input[i + 1];
-          i += 2;
-          continue;
-        }
-        if (c === quote) {
-          i += 1;
-          break;
-        }
-        if (c === '{') {
-          // Escaped `{{` in Python f-string -> literal `{`
-          if (input[i + 1] === '{') {
-            body += '{';
-            i += 2;
-            continue;
-          }
-          // Scan balanced `{ ... }` expression respecting nested strings & braces
-          i += 1;
-          let depth = 1;
-          let expr = '';
-          let innerQuote: string | null = null;
-          while (i < input.length && depth > 0) {
-            const ec = input[i];
-            if (innerQuote) {
-              expr += ec;
-              if (ec === innerQuote && input[i - 1] !== '\\') innerQuote = null;
-              i++;
-              continue;
-            }
-            if (ec === '"' || ec === "'") {
-              innerQuote = ec;
-              expr += ec;
-              i++;
-              continue;
-            }
-            if (ec === '{') depth++;
-            else if (ec === '}') {
-              depth--;
-              if (depth === 0) {
-                i++;
-                break;
-              }
-            }
-            expr += ec;
-            i++;
-          }
-          // Strip Python format specifier `:...` at top-level of expr if present
-          const cleanExpr = stripFormatSpecifier(expr).trim();
-          body += `\${${convertSubExpr(cleanExpr)}}`;
-          continue;
-        }
-        if (c === '}' && input[i + 1] === '}') {
-          body += '}';
-          i += 2;
-          continue;
-        }
-        if (c === '`' || (c === '$' && input[i + 1] === '{')) {
-          body += '\\' + c;
-          i++;
-          continue;
-        }
-        body += c;
-        i++;
-      }
-
-      out += `\`${body}\``;
-      continue;
-    }
-
-    // Normal string literal — copy verbatim without touching inner f-like text
-    if (ch === '"' || ch === "'") {
-      const q = ch;
-      out += q;
-      i++;
-      while (i < input.length) {
-        const c = input[i];
-        out += c;
-        if (c === '\\' && i + 1 < input.length) {
-          out += input[i + 1];
-          i += 2;
-          continue;
-        }
-        i++;
-        if (c === q) break;
-      }
-      continue;
-    }
-
-    out += ch;
-    i++;
-  }
-
-  return out;
-}
-
-function stripFormatSpecifier(expr: string): string {
-  let paren = 0;
-  let bracket = 0;
-  let brace = 0;
-  let inStr: string | null = null;
-  for (let i = 0; i < expr.length; i++) {
-    const c = expr[i];
-    if (inStr) {
-      if (c === inStr && expr[i - 1] !== '\\') inStr = null;
-      continue;
-    }
-    if (c === '"' || c === "'") inStr = c;
-    else if (c === '(') paren++;
-    else if (c === ')') paren = Math.max(0, paren - 1);
-    else if (c === '[') bracket++;
-    else if (c === ']') bracket = Math.max(0, bracket - 1);
-    else if (c === '{') brace++;
-    else if (c === '}') brace = Math.max(0, brace - 1);
-    else if (c === ':' && paren === 0 && bracket === 0 && brace === 0) {
-      return expr.slice(0, i);
-    }
-  }
-  return expr;
-}
-
-function convertPythonTernary(expr: string, convertSub: (s: string) => string): string {
-  // Scan top-level (outside strings/parens/brackets/braces) for `<thenExpr> if <cond> else <elseExpr>`
-  let paren = 0;
-  let bracket = 0;
-  let brace = 0;
-  let inStr: string | null = null;
-  let ifIdx = -1;
-  let elseIdx = -1;
-
-  for (let i = 0; i < expr.length; i++) {
-    const c = expr[i];
-    if (inStr) {
-      if (c === inStr && expr[i - 1] !== '\\') inStr = null;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === '`') {
-      inStr = c;
-      continue;
-    }
-    if (c === '(') paren++;
-    else if (c === ')') paren = Math.max(0, paren - 1);
-    else if (c === '[') bracket++;
-    else if (c === ']') bracket = Math.max(0, bracket - 1);
-    else if (c === '{') brace++;
-    else if (c === '}') brace = Math.max(0, brace - 1);
-
-    if (paren === 0 && bracket === 0 && brace === 0) {
-      if (ifIdx === -1 && /^\s+if\s+/.test(expr.slice(i))) {
-        ifIdx = i;
-      } else if (ifIdx !== -1 && elseIdx === -1 && /^\s+else\s+/.test(expr.slice(i))) {
-        elseIdx = i;
-        break;
-      }
-    }
-  }
-
-  if (ifIdx === -1 || elseIdx === -1) return expr;
-
-  const thenPart = expr.slice(0, ifIdx).trim();
-  const condMatch = expr.slice(ifIdx).match(/^\s+if\s+([\s\S]+)$/);
-  const condAndElse = expr.slice(ifIdx, elseIdx).replace(/^\s+if\s+/, '').trim();
-  const elsePart = expr.slice(elseIdx).replace(/^\s+else\s+/, '').trim();
-  if (!condMatch || !thenPart || !condAndElse || !elsePart) return expr;
-
-  return `(${convertSub(condAndElse)} ? ${convertSub(thenPart)} : ${convertSub(elsePart)})`;
-}
-
-function convertPythonExpr(expr: string): string {
-  const withTernary = convertPythonTernary(expr, convertPythonExpr);
-  const withFStrings = convertPythonFStrings(withTernary, convertPythonExpr);
-  const withBuiltins = replaceMathBuiltins(
-    withFStrings
-      .replace(/\bfloat\(\s*["']-inf["']\s*\)/g, '-Infinity')
-      .replace(/\bfloat\(\s*["']inf["']\s*\)/g, 'Infinity')
-      .replace(/\bTrue\b/g, 'true')
-      .replace(/\bFalse\b/g, 'false')
-      .replace(/\bNone\b/g, 'null')
-      .replace(/\band\b/g, '&&')
-      .replace(/\bor\b/g, '||')
-      .replace(/\bnot\s+in\b/g, '/*notin*/')
-      .replace(/\bnot\b/g, '!')
-      .replace(/\blen\(([^)]+)\)/g, '($1).length')
-      .replace(/\bset\(\)/g, 'new Set()')
-      .replace(/\bdict\(\)/g, '{}')
-      .replace(/\blist\(([^)]*)\)/g, (_m, arg: string) =>
-        arg.trim() ? `Array.from(${arg})` : '[]'
-      )
-      .replace(/\.append\(/g, '.push(')
-      .replace(/\bprint\(/g, 'log(')
-  );
-
-  return withBuiltins
-    // Python slicing: arr[a:b], arr[a:], arr[:b], arr[:], arr[::-1]
-    .replace(
-      /([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\[([^\]:]*):([^\]:]*)(?::([^\]]*))?\]/g,
-      (_m, target: string, start: string, end: string, step?: string) => {
-        const s = start.trim();
-        const e = end.trim();
-        const st = step?.trim();
-        if (st === '-1' && !s && !e) return `[...${target}].reverse()`;
-        if (!s && !e) return `${target}.slice()`;
-        if (s && !e) return `${target}.slice(${s})`;
-        if (!s && e) return `${target}.slice(0, ${e})`;
-        return `${target}.slice(${s}, ${e})`;
-      }
-    )
-    // Negative literal indexing `arr[-1]` -> `arr.at(-1)`
-    .replace(/([A-Za-z_]\w*)\[(-\d+)\]/g, '$1.at($2)')
-    .replace(/([A-Za-z0-9_.)]+)\s*\/\/\s*([A-Za-z0-9_.(]+)/g, 'Math.floor(($1)/($2))')
-    .replace(/==/g, '===')
-    .replace(/!=/g, '!==');
-}
+const PY_STRICT_WORDS = new Set([
+  'package',
+  'interface',
+  'implements',
+  'private',
+  'protected',
+  'public',
+  'static',
+  'yield',
+]);
 
 function stripPythonDocstringsLineAligned(source: string): string[] {
   const lines = source.split(/\r?\n/);
@@ -268,6 +43,194 @@ function stripPythonDocstringsLineAligned(source: string): string[] {
   return out;
 }
 
+/**
+ * Folds explicit trailing `\` line continuations and multi-line `(...)` / `[...]` / `{...}`
+ * Python expressions onto their starting line with empty placeholders to preserve 1:1 line numbers.
+ */
+function foldPythonContinuations(lines: string[]): string[] {
+  const out = [...lines];
+  let i = 0;
+
+  while (i < out.length) {
+    const stripped = stripLineComment(out[i], '#');
+    const trimmed = stripped.trim();
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    let combined = stripped;
+    let j = i;
+    let deltas = countDelimitersOutsideStrings(combined.replace(/['"][^'"]*['"]/g, '""'), '#');
+    let depth = deltas.paren + deltas.bracket + deltas.brace;
+
+    while (
+      (combined.trimEnd().endsWith('\\') || depth > 0) &&
+      j + 1 < out.length
+    ) {
+      if (combined.trimEnd().endsWith('\\')) {
+        combined = combined.trimEnd().slice(0, -1);
+      }
+      j++;
+      const nextRaw = stripLineComment(out[j], '#');
+      const nextTrim = nextRaw.trim();
+      combined += nextTrim ? ' ' + nextTrim : '';
+      out[j] = '';
+      deltas = countDelimitersOutsideStrings(nextRaw, '#');
+      depth += deltas.paren + deltas.bracket + deltas.brace;
+    }
+
+    out[i] = combined;
+    i = j + 1;
+  }
+
+  return out;
+}
+
+function splitTopLevelAssign(stmt: string): { lhs: string; op: string; rhs: string } | null {
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let inStr: string | null = null;
+
+  for (let i = 0; i < stmt.length; i++) {
+    const ch = stmt[i];
+    if (inStr) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      continue;
+    }
+    if (ch === '(') paren++;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '{') brace++;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+
+    if (paren !== 0 || bracket !== 0 || brace !== 0) continue;
+
+    for (const op of ['//=', '**=', '<<=', '>>=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=']) {
+      if (stmt.startsWith(op, i)) {
+        return {
+          lhs: stmt.slice(0, i).trim(),
+          op,
+          rhs: stmt.slice(i + op.length).trim(),
+        };
+      }
+    }
+
+    if (
+      ch === '=' &&
+      stmt[i + 1] !== '=' &&
+      stmt[i - 1] !== '!' &&
+      stmt[i - 1] !== '<' &&
+      stmt[i - 1] !== '>' &&
+      stmt[i - 1] !== ':'
+    ) {
+      return {
+        lhs: stmt.slice(0, i).trim(),
+        op: '=',
+        rhs: stmt.slice(i + 1).trim(),
+      };
+    }
+  }
+  return null;
+}
+
+function splitTopLevelPlainComma(text: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let inStr: string | null = null;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      cur += ch;
+      if (ch === '\\' && i + 1 < text.length) {
+        cur += text[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '(') paren++;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket++;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '{') brace++;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+
+    if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
+      parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function stripParamAnnotationAndCompileDefault(
+  param: string,
+  lineNo: number,
+  classCtx: boolean
+): string {
+  // Split default `name: Type = val` at top-level `=`
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let inStr: string | null = null;
+  let eqIdx = -1;
+  let colonIdx = -1;
+
+  for (let i = 0; i < param.length; i++) {
+    const c = param[i];
+    if (inStr) {
+      if (c === '\\') {
+        i++;
+        continue;
+      }
+      if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'") inStr = c;
+    else if (c === '(') paren++;
+    else if (c === ')') paren = Math.max(0, paren - 1);
+    else if (c === '[') bracket++;
+    else if (c === ']') bracket = Math.max(0, bracket - 1);
+    else if (c === '{') brace++;
+    else if (c === '}') brace = Math.max(0, brace - 1);
+    else if (c === ':' && paren === 0 && bracket === 0 && brace === 0 && colonIdx === -1 && eqIdx === -1) {
+      colonIdx = i;
+    } else if (c === '=' && paren === 0 && bracket === 0 && brace === 0 && eqIdx === -1) {
+      eqIdx = i;
+      break;
+    }
+  }
+
+  const name = (colonIdx !== -1 ? param.slice(0, colonIdx) : eqIdx !== -1 ? param.slice(0, eqIdx) : param).trim();
+  if (eqIdx === -1) return name;
+  const defExpr = compilePyExpr(param.slice(eqIdx + 1).trim(), lineNo, classCtx);
+  return `${name} = ${defExpr}`;
+}
+
 export const pythonAdapter: LanguageAdapter = {
   id: 'py',
   label: 'Python',
@@ -286,14 +249,13 @@ print("Max =", ans)`,
     const delimErr = validateDelimitersAndQuotes(docCleaned, '#');
     if (delimErr) return delimErr;
 
-    const lines = docCleaned.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const stripped = stripLineComment(lines[i], '#').trim();
+    const folded = foldPythonContinuations(docCleaned.split(/\r?\n/));
+    for (let i = 0; i < folded.length; i++) {
+      const stripped = stripLineComment(folded[i], '#').trim();
       if (!stripped) continue;
       if (
-        /^(?:def|if|elif|else|for|while)\b/.test(stripped) &&
-        !stripped.endsWith(':') &&
-        !stripped.endsWith('\\')
+        /^(?:def|class|if|elif|else|for|while|try|except|finally|with)\b/.test(stripped) &&
+        !stripped.endsWith(':')
       ) {
         return `Syntax error on line ${i + 1}: expected ':' at end of Python block header`;
       }
@@ -301,9 +263,20 @@ print("Max =", ans)`,
     return null;
   },
   transpileToJs: (source) => {
-    const lines = stripPythonDocstringsLineAligned(source);
+    const docLines = stripPythonDocstringsLineAligned(source);
+    const lines = foldPythonContinuations(docLines);
     const out: string[] = [];
-    const indentStack: number[] = [0];
+
+    interface BlockFrame {
+      indent: number;
+      isSolutionFlatten: boolean;
+      isClassBody: boolean;
+    }
+    const blockStack: BlockFrame[] = [{ indent: 0, isSolutionFlatten: false, isClassBody: false }];
+    const varScopeStack: Set<string>[] = [new Set()];
+    const knownClasses = new Set<string>();
+    const pyExpr = (e: string, ln: number, cCtx: boolean) =>
+      compilePyExpr(e, ln, cCtx, knownClasses);
 
     const appendClosuresToPreviousLine = (count: number) => {
       if (count <= 0) return;
@@ -316,156 +289,353 @@ print("Max =", ans)`,
       }
     };
 
+    const currentScope = () => varScopeStack[varScopeStack.length - 1];
+    const inRealClass = () =>
+      blockStack.some((b) => b.isClassBody && !b.isSolutionFlatten);
+    const inFlattenSolution = () =>
+      blockStack.some((b) => b.isSolutionFlatten);
+
+    const pushOut = (codeLine: string) => {
+      out.push(inFlattenSolution() ? codeLine.replace(/\bself\./g, '') : codeLine);
+    };
+
     for (let i = 0; i < lines.length; i++) {
+      const lineNo = i + 1;
       const raw = stripLineComment(lines[i], '#');
       const trimmed = raw.trim();
 
       if (!trimmed) {
-        out.push('');
+        pushOut('');
         continue;
       }
 
-      if (/^(?:import|from)\s+/.test(trimmed)) {
-        out.push(`// ${trimmed}`);
+      if (trimmed === 'pass') {
+        pushOut('/* pass */ ;');
+        continue;
+      }
+
+      if (trimmed.startsWith('import ') || trimmed.startsWith('from ')) {
+        const importMod = trimmed.match(/^import\s+collections\b/);
+        if (importMod) {
+          pushOut('var collections = __py;');
+        } else {
+          pushOut(`// ${trimmed}`);
+        }
         continue;
       }
 
       const indent = raw.length - raw.trimStart().length;
-      let closures = 0;
-      while (indentStack.length > 1 && indent < indentStack[indentStack.length - 1]) {
-        indentStack.pop();
-        closures += 1;
+      let realClosures = 0;
+      while (blockStack.length > 1 && indent < blockStack[blockStack.length - 1].indent) {
+        const popped = blockStack.pop()!;
+        varScopeStack.pop();
+        if (!popped.isSolutionFlatten) {
+          realClosures += 1;
+        }
       }
-      appendClosuresToPreviousLine(closures);
+      appendClosuresToPreviousLine(realClosures);
 
+      const classCtx = inRealClass();
+
+      // `class Solution:` or `class Node:`
+      const classMatch = trimmed.match(/^class\s+([A-Za-z_]\w*)(?:\([^)]*\))?\s*:\s*$/);
+      if (classMatch) {
+        const className = classMatch[1];
+        if (className === 'Solution') {
+          pushOut(`// class ${className}:`);
+          blockStack.push({ indent: indent + 1, isSolutionFlatten: true, isClassBody: true });
+          varScopeStack.push(new Set());
+        } else {
+          knownClasses.add(className);
+          pushOut(`class ${className} {`);
+          blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: true });
+          varScopeStack.push(new Set());
+        }
+        continue;
+      }
+
+      // Function or method definition
       const defMatch = trimmed.match(
-        /^def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:->\s*[^:]+)?\s*:\s*$/
+        /^def\s+([A-Za-z_]\w*)\s*\((.*)\)\s*(?:->\s*[^:]+)?\s*:\s*$/
       );
       if (defMatch) {
         const [, name, paramsRaw] = defMatch;
-        const cleanParams = splitTopLevelCommaList(paramsRaw)
-          .map((p) => p.replace(/:\s*[^=]+/, '').trim())
-          .filter(Boolean)
-          .join(', ');
-        out.push(`function ${name}(${cleanParams}) {`);
-        indentStack.push(indent + 1);
+        const parentFrame = blockStack[blockStack.length - 1];
+        const isDirectClassMethod = parentFrame.isClassBody;
+        const rawParams = splitTopLevelCommaList(paramsRaw);
+        const filteredParams =
+          (isDirectClassMethod && rawParams[0]?.trim().startsWith('self'))
+            ? rawParams.slice(1)
+            : rawParams;
+        const cleanParams = filteredParams
+          .map((p) => stripParamAnnotationAndCompileDefault(p, lineNo, classCtx))
+          .filter(Boolean);
+
+        const paramNames = cleanParams.map((p) => p.split('=')[0].trim());
+        if (isDirectClassMethod && !parentFrame.isSolutionFlatten) {
+          const jsName = name === '__init__' ? 'constructor' : name;
+          pushOut(`${jsName}(${cleanParams.join(', ')}) {`);
+        } else {
+          pushOut(`function ${name}(${cleanParams.join(', ')}) {`);
+        }
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set(paramNames));
         continue;
       }
 
       if (/^if\s+__name__\s*==\s*["']__main__["']\s*:\s*$/.test(trimmed)) {
-        out.push('if (true) {');
-        indentStack.push(indent + 1);
+        pushOut('if (true) {');
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set());
         continue;
       }
 
       const ifMatch = trimmed.match(/^if\s+(.+):\s*$/);
       if (ifMatch) {
-        out.push(`if (${convertPythonExpr(ifMatch[1])}) {`);
-        indentStack.push(indent + 1);
+        const cond = compilePyExpr(ifMatch[1], lineNo, classCtx);
+        pushOut(`if (__py.isTruthy(${cond})) {`);
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set());
         continue;
       }
 
       const elifMatch = trimmed.match(/^elif\s+(.+):\s*$/);
       if (elifMatch) {
-        out.push(`else if (${convertPythonExpr(elifMatch[1])}) {`);
-        indentStack.push(indent + 1);
+        const cond = compilePyExpr(elifMatch[1], lineNo, classCtx);
+        pushOut(`else if (__py.isTruthy(${cond})) {`);
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set());
         continue;
       }
 
       if (/^else\s*:\s*$/.test(trimmed)) {
-        out.push('else {');
-        indentStack.push(indent + 1);
+        pushOut('else {');
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set());
         continue;
       }
 
-      // `for i, val in enumerate(arr):`
+      // `for i in range(...)` (fast native numeric loop so pointers/frames trace cleanly)
+      const forRangeMatch = trimmed.match(/^for\s+([A-Za-z_]\w*)\s+in\s+range\((.+)\)\s*:\s*$/);
+      if (forRangeMatch) {
+        const [, v, rangeArgs] = forRangeMatch;
+        const parts = splitTopLevelCommaList(rangeArgs).map((s) =>
+          compilePyExpr(s, lineNo, classCtx)
+        );
+        const start = parts.length > 1 ? parts[0] : '0';
+        const end = parts.length > 1 ? parts[1] : parts[0];
+        const step = parts.length > 2 ? parts[2] : '1';
+        const isNegStep = step.startsWith('-') || /^\(-/.test(step);
+        const cmp = isNegStep ? '>' : '<';
+        const inc = step === '1' ? `${v}++` : step === '-1' ? `${v}--` : `${v} += (${step})`;
+        pushOut(`for (let ${v} = ${start}; ${v} ${cmp} ${end}; ${inc}) {`);
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set([v]));
+        continue;
+      }
+
+      // `for idx, val in enumerate(arr):`
       const enumMatch = trimmed.match(
         /^for\s+([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s+in\s+enumerate\((.+)\)\s*:\s*$/
       );
       if (enumMatch) {
         const [, idxVar, valVar, arrExpr] = enumMatch;
-        out.push(
-          `for (let [${idxVar}, ${valVar}] of Array.from(${convertPythonExpr(arrExpr)}).entries()) {`
-        );
-        indentStack.push(indent + 1);
+        const iterJs = compilePyExpr(arrExpr, lineNo, classCtx);
+        pushOut(`for (let [${idxVar}, ${valVar}] of __py.enumerate(${iterJs})) {`);
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set([idxVar, valVar]));
         continue;
       }
 
-      // `for i in range(start, stop, step):`
-      const forRangeMatch = trimmed.match(/^for\s+([A-Za-z_]\w*)\s+in\s+range\((.+)\)\s*:\s*$/);
-      if (forRangeMatch) {
-        const [, v, rangeArgs] = forRangeMatch;
-        const parts = splitTopLevelCommaList(rangeArgs).map((s) => convertPythonExpr(s));
-        const start = parts.length > 1 ? parts[0] : '0';
-        const end = parts.length > 1 ? parts[1] : parts[0];
-        const step = parts.length > 2 ? parts[2] : '1';
-        const isNegStep = step.startsWith('-');
-        const cmp = isNegStep ? '>' : '<';
-        const inc = step === '1' ? `${v}++` : step === '-1' ? `${v}--` : `${v} += (${step})`;
-        out.push(`for (let ${v} = ${start}; ${v} ${cmp} ${end}; ${inc}) {`);
-        indentStack.push(indent + 1);
-        continue;
-      }
-
-      // `for x in iterable:`
-      const forEachMatch = trimmed.match(/^for\s+([A-Za-z_]\w*)\s+in\s+(.+)\s*:\s*$/);
+      // Generic `for target in iterable:` (handles single var `__ptr_x` AND multi-var `k, v`)
+      const forEachMatch = trimmed.match(/^for\s+(.+?)\s+in\s+(.+)\s*:\s*$/);
       if (forEachMatch) {
-        const [, v, iterExpr] = forEachMatch;
-        const sliceOffsetMatch = iterExpr
-          .trim()
-          .match(/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\[([^:\]]+):[^\]]*\]$/);
-        const offsetExpr = sliceOffsetMatch
-          ? `Number(${convertPythonExpr(sliceOffsetMatch[1].trim())}) || 0`
-          : '0';
-        out.push(
-          `for (let [__ptr_${v}, ${v}] of Array.from(${convertPythonExpr(iterExpr)}).map((__v, __k) => [__k + (${offsetExpr}), __v])) {`
-        );
-        indentStack.push(indent + 1);
+        const [, targetRaw, iterRaw] = forEachMatch;
+        const iterJs = compilePyExpr(iterRaw, lineNo, classCtx);
+        const targetNames = targetRaw
+          .replace(/[()]/g, '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        if (targetNames.length === 1) {
+          const v = targetNames[0];
+          const sliceOffsetMatch = iterRaw
+            .trim()
+            .match(/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\[([^:\]]+):[^\]]*\]$/);
+          const offsetExpr = sliceOffsetMatch
+            ? `Number(${compilePyExpr(sliceOffsetMatch[1].trim(), lineNo, classCtx)}) || 0`
+            : '0';
+          pushOut(
+            `for (let [__ptr_${v}, ${v}] of __py.iterOf(${iterJs}).map((__v, __k) => [__k + (${offsetExpr}), __v])) {`
+          );
+        } else {
+          pushOut(
+            `for (let [${targetNames.join(', ')}] of __py.iterOf(${iterJs})) {`
+          );
+        }
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set(targetNames));
         continue;
       }
 
       const whileMatch = trimmed.match(/^while\s+(.+):\s*$/);
       if (whileMatch) {
-        out.push(`while (${convertPythonExpr(whileMatch[1])}) {`);
-        indentStack.push(indent + 1);
+        const cond = compilePyExpr(whileMatch[1], lineNo, classCtx);
+        pushOut(`while (__py.isTruthy(${cond})) {`);
+        blockStack.push({ indent: indent + 1, isSolutionFlatten: false, isClassBody: false });
+        varScopeStack.push(new Set());
         continue;
       }
 
-      // Tuple return: `return a, b` -> `return [a, b];`
-      const retTupleMatch = trimmed.match(/^return\s+(.+)$/);
-      if (retTupleMatch) {
-        const retParts = splitTopLevelCommaList(retTupleMatch[1]);
-        if (retParts.length > 1) {
-          out.push(`return [${retParts.map(convertPythonExpr).join(', ')}];`);
+      // `return` statements
+      if (trimmed === 'return') {
+        pushOut('return;');
+        continue;
+      }
+      if (trimmed.startsWith('return ')) {
+        const retBody = trimmed.slice(7).trim();
+        pushOut(`return ${compilePyExpr(retBody, lineNo, classCtx)};`);
+        continue;
+      }
+
+      if (trimmed === 'break' || trimmed === 'continue') {
+        pushOut(`${trimmed};`);
+        continue;
+      }
+
+      // Assignments (`x = ...`, `a[j], a[j+1] = a[j+1], a[j]`, `x //= 2`, `self.val = val`)
+      const assign = splitTopLevelAssign(trimmed);
+      if (assign) {
+        const { lhs, op, rhs } = assign;
+
+        if (op === '=') {
+          const lhsTargets = splitTopLevelPlainComma(lhs);
+          const rhsItems = splitTopLevelPlainComma(rhs);
+
+          // Single assignment target
+          if (lhsTargets.length === 1) {
+            const target = lhsTargets[0].replace(/^([A-Za-z_]\w*)\s*:\s*[^=]+$/, '$1').trim();
+            const rhsJs =
+              rhsItems.length > 1
+                ? `[${rhsItems.map((r) => pyExpr(r, lineNo, classCtx)).join(', ')}]`
+                : pyExpr(rhs, lineNo, classCtx);
+
+            if (/^[A-Za-z_]\w*$/.test(target)) {
+              const scope = currentScope();
+              if (!scope.has(target)) {
+                scope.add(target);
+                pushOut(`var ${target} = ${rhsJs};`);
+              } else {
+                pushOut(`${target} = ${rhsJs};`);
+              }
+            } else {
+              const mappedLhs = classCtx ? target.replace(/\bself\./g, 'this.') : target;
+              const { writeCode } = compilePyTargetWrite(mappedLhs, rhsJs, lineNo, classCtx);
+              pushOut(writeCode);
+            }
+            continue;
+          }
+
+          // Multi-target unpacking / swap (`a[j], a[j+1] = a[j+1], a[j]`, `a, b = b, a`)
+          const rhsTuple =
+            rhsItems.length > 1
+              ? `[${rhsItems.map((r) => compilePyExpr(r, lineNo, classCtx)).join(', ')}]`
+              : `Array.from(${compilePyExpr(rhs, lineNo, classCtx)})`;
+          const decls: string[] = [];
+          const writes: string[] = [];
+          const scope = currentScope();
+
+          lhsTargets.forEach((rawTgt, idx) => {
+            const tgt = classCtx ? rawTgt.replace(/\bself\./g, 'this.') : rawTgt;
+            const { declName, writeCode } = compilePyTargetWrite(
+              tgt,
+              `__tp[${idx}]`,
+              lineNo,
+              classCtx
+            );
+            if (declName && !scope.has(declName)) {
+              scope.add(declName);
+              decls.push(`var ${declName};`);
+            }
+            writes.push(writeCode);
+          });
+
+          pushOut(
+            `${decls.join(' ')} { const __tp = ${rhsTuple}; ${writes.join(' ')} }`
+          );
           continue;
         }
-      }
 
-      // Tuple unpacking assignment: `a, b = b, a` or `left, right = 0, len(s) - 1`
-      const tupleAssignMatch = trimmed.match(/^([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)+)\s*=\s*(.+)$/);
-      if (tupleAssignMatch) {
-        const lhsVars = tupleAssignMatch[1].split(',').map((v) => v.trim());
-        const rhsParts = splitTopLevelCommaList(tupleAssignMatch[2]).map(convertPythonExpr);
-        out.push(
-          `var [${lhsVars.join(', ')}] = ${rhsParts.length > 1 ? `[${rhsParts.join(', ')}]` : rhsParts[0]};`
-        );
+        // Augmented assignments (`+=`, `-=`, `//=`, `%=`, `*=`, etc.)
+        const lhsTarget = classCtx ? lhs.replace(/\bself\./g, 'this.') : lhs;
+        const rhsJs = compilePyExpr(rhs, lineNo, classCtx);
+        if (op === '//=') {
+          const curRead = compilePyExpr(lhs, lineNo, classCtx);
+          const { writeCode } = compilePyTargetWrite(
+            lhsTarget,
+            `__py.floordiv(${curRead}, ${rhsJs})`,
+            lineNo,
+            classCtx
+          );
+          pushOut(writeCode);
+        } else if (op === '%=') {
+          const curRead = compilePyExpr(lhs, lineNo, classCtx);
+          const { writeCode } = compilePyTargetWrite(
+            lhsTarget,
+            `__py.mod(${curRead}, ${rhsJs})`,
+            lineNo,
+            classCtx
+          );
+          pushOut(writeCode);
+        } else if (op === '*=') {
+          const curRead = compilePyExpr(lhs, lineNo, classCtx);
+          const { writeCode } = compilePyTargetWrite(
+            lhsTarget,
+            `__py.mul(${curRead}, ${rhsJs})`,
+            lineNo,
+            classCtx
+          );
+          pushOut(writeCode);
+        } else {
+          // If subscript LHS (`cnt[c] += 1` or `a[-1] += 5`)
+          if (lhsTarget.includes('[')) {
+            const curRead = compilePyExpr(lhs, lineNo, classCtx);
+            const binOp = op.slice(0, -1);
+            const { writeCode } = compilePyTargetWrite(
+              lhsTarget,
+              `((${curRead}) ${binOp} (${rhsJs}))`,
+              lineNo,
+              classCtx
+            );
+            pushOut(writeCode);
+          } else {
+            pushOut(`${lhsTarget} ${op} (${rhsJs});`);
+          }
+        }
         continue;
       }
 
-      const assignMatch = trimmed.match(/^([A-Za-z_]\w*)\s*=\s*(.+)$/);
-      if (assignMatch && !trimmed.startsWith('return')) {
-        const [, lhs, rhs] = assignMatch;
-        out.push(`var ${lhs} = ${convertPythonExpr(rhs)};`);
-        continue;
-      }
-
-      out.push(`${convertPythonExpr(trimmed)};`);
+      // Standalone expression (`print(...)`, `arr.append(x)`, `collections.deque()`, etc.)
+      const exprStmt = pyExpr(trimmed, lineNo, classCtx);
+      pushOut(`${exprStmt};`);
     }
 
-    if (indentStack.length > 1) {
-      appendClosuresToPreviousLine(indentStack.length - 1);
+    let finalClosures = 0;
+    while (blockStack.length > 1) {
+      const popped = blockStack.pop()!;
+      varScopeStack.pop();
+      if (!popped.isSolutionFlatten) finalClosures += 1;
+    }
+    if (finalClosures > 0) {
+      appendClosuresToPreviousLine(finalClosures);
     }
 
-    return out.join('\n');
+    let js = out.join('\n');
+    if (inFlattenSolution()) {
+      // Nothing left open
+    }
+    js = sanitizeStrictIdentifiers(js, PY_STRICT_WORDS);
+    return js;
   },
 };

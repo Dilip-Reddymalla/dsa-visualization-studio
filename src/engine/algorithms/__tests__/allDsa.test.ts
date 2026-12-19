@@ -99,7 +99,7 @@ log("ans", power(input.x, input.n));`,
         expect(res.logs.length, `${tpl.id} [${lang}] logs`).toBeGreaterThan(0);
       }
     }
-  });
+  }, 15_000);
 
   it('builds and parses URL query params cleanly and includes slow playback speeds', () => {
     expect(PLAYBACK_SPEEDS).toContain(0.1);

@@ -217,7 +217,7 @@ log("len=", arr.length);`,
     );
     expect(jsUnterminatedStr.ok).toBe(false);
     expect(jsUnterminatedStr.error).toContain('line 1');
-    expect(jsUnterminatedStr.error).toContain('unterminated string');
+    expect(jsUnterminatedStr.error?.toLowerCase()).toContain('unterminated string');
   });
 
   it('executes Python is_palindrome with f-string ternary expression and tracks left/right pointers', () => {
@@ -243,5 +243,120 @@ if __name__ == "__main__":
     expect(res.ok, res.error).toBe(true);
     expect(res.stringSnapshots.length).toBeGreaterThan(0);
     expect(res.logs.some((l) => l.text.includes('racecar is palindrome: Yes'))).toBe(true);
+  });
+
+  it('executes full C++ palindrome partitioning with multi-line signatures, nested vector<vector<string> >, and pass-by-value semantics', () => {
+    const res = executeCustomTraceSync(
+      `#include <iostream>
+#include <vector>
+#include <string>
+using namespace std;
+
+bool isPalindrome(string s, int start, int end) {
+    while (start < end) {
+        if (s[start] != s[end]) {
+            return false;
+        }
+        start++;
+        end--;
+    }
+    return true;
+}
+
+void palinPart(string s, vector<vector<string> >& ans,
+               vector<string> temp, int index) {
+
+    if (index == s.length()) {
+        ans.push_back(temp);
+        return;
+    }
+
+    for (int i = index; i < s.length(); i++) {
+
+        if (isPalindrome(s, index, i)) {
+
+            temp.push_back(s.substr(index, i - index + 1));
+
+            palinPart(s, ans, temp, i + 1);
+
+            temp.pop_back();
+        }
+    }
+}
+
+vector<vector<string> > partition(string s) {
+    vector<vector<string> > ans;
+    vector<string> temp;
+
+    palinPart(s, ans, temp, 0);
+
+    return ans;
+}
+
+int main() {
+    vector<vector<string> > result = partition("aabb");
+
+    for (int i = 0; i < result.size(); i++) {
+        cout << "[ ";
+
+        for (int j = 0; j < result[i].size(); j++) {
+            cout << result[i][j] << " ";
+        }
+
+        cout << "]" << endl;
+    }
+
+    return 0;
+}`,
+      '{}',
+      'cpp'
+    );
+    expect(res.ok, res.error).toBe(true);
+    const joinedLogs = res.logs.map((l) => l.text).join(' ');
+    expect(joinedLogs).toContain('aa ');
+    expect(joinedLogs).toContain('bb ');
+    expect(res.stringSnapshots.some((s) => s.text === 'aabb')).toBe(true);
+    expect(res.steps.length).toBeGreaterThan(20);
+  });
+
+  it('unwraps C++ LeetCode class Solution { public: ... }; and auto-invokes the entry method when main() is omitted', () => {
+    const res = executeCustomTraceSync(
+      `class Solution {
+public:
+    vector<vector<string>> partition(string s) {
+        vector<vector<string>> ans;
+        vector<string> temp;
+        palinPart(s,ans,temp,0);
+        return ans;
+    }
+    void palinPart(string& s, vector<vector<string>>& ans, vector<string>& temp, int index){
+        if(index==s.length()){
+            ans.push_back(temp);
+            return;
+        }
+        for(int i=index;i<s.length();++i){
+            if(isPalindrome(s,index,i)){
+                temp.push_back(s.substr(index,i-index+1));
+                palinPart(s,ans,temp,i+1);
+                temp.pop_back();
+            }
+        }
+        return;
+    }
+    bool isPalindrome(string s, int start,int end){
+        while(start<=end){
+            if(s[start]!=s[end]) return false;
+            start++;
+            end--;
+        }
+        return true;
+    }
+};`,
+      '{"arr": [4, 9, 2, 15, 7]}',
+      'cpp'
+    );
+    expect(res.ok, res.error).toBe(true);
+    expect(res.logs.some((l) => l.text.includes('[["a","a","b","b"],["a","a","bb"],["aa","b","b"],["aa","bb"]]'))).toBe(true);
+    expect(res.steps.length).toBeGreaterThan(20);
   });
 });

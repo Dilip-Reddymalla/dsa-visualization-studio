@@ -406,6 +406,8 @@ export function App() {
                         <CallStackPanel
                           frames={currentStep.callStack}
                           peakDepth={currentStep.metrics.peakDepth}
+                          nodes={currentStep.nodes}
+                          isCompleted={currentStep.op === 'COMPLETE'}
                           onSelectNode={jumpToRecursionNode}
                         />
                       )}

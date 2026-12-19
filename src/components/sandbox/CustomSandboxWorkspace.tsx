@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   AlertTriangle,
@@ -26,7 +26,6 @@ import {
   getSandboxAdapter,
 } from '@/engine/sandbox/adapters';
 import {
-  executeCustomTraceSync,
   type CustomSandboxResult,
   type SandboxLanguage,
 } from '@/engine/sandbox/customTracer';
@@ -54,13 +53,27 @@ export function CustomSandboxWorkspace() {
   const [editorMode, setEditorMode] = useState<'edit' | 'trace'>('edit');
   const [isRunning, setIsRunning] = useState(false);
 
-  const [result, setResult] = useState<CustomSandboxResult>(() =>
-    executeCustomTraceSync(initialCode, initialInput, sandboxLang)
-  );
+  const [result, setResult] = useState<CustomSandboxResult>(() => ({
+    ok: true,
+    steps: [],
+    logs: [],
+    codeLines: initialCode.split(/\r?\n/),
+    arraySnapshots: [],
+    stringSnapshots: [],
+    visualHistory: { arrays: {}, strings: {}, matrices: {}, maps: {} },
+    stepPointers: {},
+  }));
   const [stepIndex, setStepIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const activeRunRef = useRef(0);
 
   const currentStep = result.steps[stepIndex] ?? result.steps[0];
+
+  useEffect(() => {
+    void handleRun(initialCode, initialInput, sandboxLang, true);
+    // Run initial trace inside the Web Worker on mount so main thread never blocks
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!isPlaying || result.steps.length === 0) return;
@@ -78,19 +91,22 @@ export function CustomSandboxWorkspace() {
   const handleRun = async (
     src = code,
     inp = inputJson,
-    lang: SandboxLanguage = sandboxLang
+    lang: SandboxLanguage = sandboxLang,
+    silent = false
   ) => {
+    const runId = ++activeRunRef.current;
     setIsRunning(true);
     setIsPlaying(false);
     const res = await runCustomTraceInWorker(src, inp, lang);
+    if (runId !== activeRunRef.current) return;
     setIsRunning(false);
     setResult(res);
     setStepIndex(0);
 
     if (!res.ok) {
-      toast.error(res.error || 'Custom execution error');
+      if (!silent) toast.error(res.error || 'Custom execution error');
       setEditorMode('edit');
-    } else {
+    } else if (!silent) {
       toast.success(`Captured ${res.steps.length} execution trace steps`);
       setEditorMode('trace');
     }
@@ -318,7 +334,7 @@ export function CustomSandboxWorkspace() {
                 <Terminal className="h-3.5 w-3.5 text-[var(--dsa-memo)]" />
                 Console Output
               </span>
-              <Badge variant="muted">Web Worker · 1.5s / 500-step limit</Badge>
+              <Badge variant="muted">Web Worker · 2.5s / 1,000-step limit</Badge>
             </div>
             <div className="p-3 font-mono text-xs min-h-[84px] max-h-48 overflow-y-auto space-y-1">
               {result.error ? (
@@ -419,6 +435,8 @@ export function CustomSandboxWorkspace() {
             <CallStackPanel
               frames={currentStep.callStack}
               peakDepth={currentStep.metrics.peakDepth}
+              nodes={currentStep.nodes}
+              isCompleted={currentStep.op === 'COMPLETE'}
               onSelectNode={(nodeId) => {
                 const node = currentStep.nodes[nodeId];
                 if (node) {

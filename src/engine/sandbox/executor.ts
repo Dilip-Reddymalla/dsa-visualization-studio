@@ -1,35 +1,178 @@
 import { TraceRecorder } from '@/engine/trace/TraceRecorder';
 import { getSandboxAdapter } from './adapters';
+import { createCLikeRuntime } from './adapters/cLikeRuntime';
+import { createPyRuntime } from './adapters/pyRuntime';
+import { formatSandboxError } from './errors';
 import { instrumentCustomCode } from './instrumenter';
+import { checkAstSecurity, checkJsSyntax, parseJsStrict } from './jsSyntax';
 import type {
   CustomSandboxResult,
   MultiVisualHistory,
   SandboxLanguage,
 } from './types';
+import { splitTopLevelCommaList } from './utils/lexerUtils';
 
-const MAX_STEPS = 500;
+const MAX_STEPS = 1000;
+const MAX_LOGS = 500;
+const MAX_ARRAY_ALLOC = 1_000_000;
+const MAX_VAL_CHARS = 4000;
+
 const INDEX_PTR_NAMES = new Set([
   'i',
   'j',
   'k',
+  'l',
+  'r',
   'lo',
   'hi',
   'mid',
   'left',
   'right',
   'idx',
+  'index',
+  'start',
+  'end',
+  'pos',
 ]);
+
+const SHADOWED_GLOBALS = [
+  'globalThis',
+  'window',
+  'self',
+  'document',
+  'fetch',
+  'XMLHttpRequest',
+  'WebSocket',
+  'EventSource',
+  'importScripts',
+  'indexedDB',
+  'BroadcastChannel',
+  'process',
+  'require',
+  'module',
+  'global',
+  'Function',
+] as const;
+
+function createSafeArrayCtor() {
+  const SafeArray = function (this: unknown, ...args: unknown[]) {
+    if (args.length === 1 && typeof args[0] === 'number') {
+      const len = args[0];
+      if (!Number.isInteger(len) || len < 0 || len > MAX_ARRAY_ALLOC) {
+        throw new RangeError(
+          `Memory limit exceeded: Array length ${len} exceeds sandbox cap (${MAX_ARRAY_ALLOC.toLocaleString()} elements).`
+        );
+      }
+    }
+    return new Array(...(args as [number]));
+  } as unknown as ArrayConstructor;
+
+  const safe = SafeArray as unknown as ArrayConstructor & {
+    isArray: typeof Array.isArray;
+    from: typeof Array.from;
+    of: typeof Array.of;
+  };
+  safe.isArray = Array.isArray;
+  safe.from = Array.from;
+  safe.of = Array.of;
+  Object.defineProperty(safe, 'prototype', { value: Array.prototype });
+  return safe;
+}
+
+interface AutoEntryPlan {
+  fnName: string;
+  args: unknown[];
+}
+
+function buildAutoEntryPlan(
+  rawSource: string,
+  jsSource: string,
+  parsedInput: unknown
+): AutoEntryPlan | null {
+  const fnRe = /^\s*function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{/gm;
+  let match: RegExpExecArray | null;
+  let entryName: string | null = null;
+  let paramNames: string[] = [];
+
+  while ((match = fnRe.exec(jsSource)) !== null) {
+    const candidate = match[1];
+    if (candidate === 'main') continue;
+    entryName = candidate;
+    paramNames = splitTopLevelCommaList(match[2])
+      .map((p) => p.split(/[=:]/)[0].trim())
+      .filter((n) => /^[A-Za-z_]\w*$/.test(n));
+    break;
+  }
+
+  if (!entryName) return null;
+
+  const inputObj =
+    parsedInput && typeof parsedInput === 'object' && !Array.isArray(parsedInput)
+      ? (parsedInput as Record<string, unknown>)
+      : {};
+
+  const rawSigMatch = rawSource.match(
+    new RegExp(`\\b${entryName}\\s*\\(([^)]*)\\)`)
+  );
+  const rawTypedParams = rawSigMatch
+    ? splitTopLevelCommaList(rawSigMatch[1])
+    : [];
+
+  const args = paramNames.map((pName, idx) => {
+    if (pName in inputObj) return inputObj[pName];
+
+    const rawParam = rawTypedParams[idx] ?? pName;
+    if (/vector\s*<\s*vector|List\s*<\s*List|int\s*\[\]\s*\[\]/i.test(rawParam)) {
+      return inputObj.matrix ?? inputObj.grid ?? [
+        [1, 2, 3],
+        [4, 5, 6],
+      ];
+    }
+    if (/vector\s*<\s*string|String\s*\[\]/i.test(rawParam)) {
+      return inputObj.words ?? inputObj.strs ?? ['aa', 'bb'];
+    }
+    if (
+      /vector\s*<|List\s*<|int\s*\[\]|number\[\]/i.test(rawParam) ||
+      /^(arr|nums|prices|heights|A)$/i.test(pName)
+    ) {
+      if (Array.isArray(inputObj.arr)) return inputObj.arr;
+      if (Array.isArray(inputObj.nums)) return inputObj.nums;
+      return [3, 18, 7, 11];
+    }
+    if (
+      /\b(?:string|String|str)\b/i.test(rawParam) ||
+      /^(s|str|word|text|pattern)$/i.test(pName)
+    ) {
+      if (typeof inputObj.s === 'string') return inputObj.s;
+      if (typeof inputObj.word === 'string') return inputObj.word;
+      return 'aabb';
+    }
+    if (/\b(?:bool|boolean)\b/i.test(rawParam)) {
+      return false;
+    }
+    if (/^(n|k|target|amount|sum|val|x)$/i.test(pName)) {
+      return 5;
+    }
+    return /\b(?:int|long|double|float|size_t|number)\b/i.test(rawParam)
+      ? 5
+      : [3, 18, 7, 11];
+  });
+
+  return { fnName: entryName, args };
+}
 
 function formatVal(v: unknown): string {
   if (v === undefined) return 'void';
   if (typeof v === 'object' && v !== null) {
     try {
-      return JSON.stringify(v);
+      const str = JSON.stringify(v);
+      return str.length > MAX_VAL_CHARS ? `${str.slice(0, MAX_VAL_CHARS)}…` : str;
     } catch {
       return String(v);
     }
   }
-  return String(v);
+  const s = String(v);
+  return s.length > MAX_VAL_CHARS ? `${s.slice(0, MAX_VAL_CHARS)}…` : s;
 }
 
 function formatCompactArg(v: unknown): string {
@@ -99,6 +242,7 @@ export function executeCustomTraceSync(
     if (
       Array.isArray(v) &&
       v.length > 0 &&
+      v.length <= 128 &&
       v.every((item) => typeof item === 'number' && Number.isFinite(item))
     ) {
       const prev = arraySnapshots[arraySnapshots.length - 1];
@@ -149,11 +293,7 @@ export function executeCustomTraceSync(
       if (!last || last.text !== v) {
         track.push({ stepIndex: stepIdx, text: v });
       }
-    } else if (
-      typeof v === 'object' &&
-      v !== null &&
-      !Array.isArray(v)
-    ) {
+    } else if (typeof v === 'object' && v !== null && !Array.isArray(v)) {
       const entries = Object.entries(v as Record<string, unknown>)
         .slice(0, 24)
         .map(([mk, mv]) => [mk, formatVal(mv)] as [string, string]);
@@ -256,7 +396,7 @@ export function executeCustomTraceSync(
   const log = (...args: unknown[]) => {
     guardSteps();
     const text = args.map(formatVal).join(' ');
-    if (logs.length < MAX_STEPS) {
+    if (logs.length < MAX_LOGS) {
       logs.push({ stepIndex: rec.getSteps().length, text });
     }
   };
@@ -287,7 +427,7 @@ export function executeCustomTraceSync(
   try {
     const adapter = getSandboxAdapter(lang);
 
-    // Stage 1: Validate user syntax directly (catches unclosed quotes, mismatched braces, missing `:` in Python)
+    // Stage 1: Adapter syntax check (Python missing colon / delimiters, C/Java balanced delimiters)
     const userSyntaxErr = adapter.validateSyntax?.(source);
     if (userSyntaxErr) {
       return {
@@ -305,18 +445,9 @@ export function executeCustomTraceSync(
 
     const jsSource = adapter.transpileToJs(source);
 
-    // Stage 2: Pre-validate transpiled JS syntax before instrumentation so user syntax errors
-    // surface cleanly rather than getting masked by instrumenter wrappers.
-    try {
-      new Function(
-        'input',
-        'log',
-        'watch',
-        'arrayView',
-        'console',
-        `"use strict";\n${jsSource}`
-      );
-    } catch (syntaxErr) {
+    // Stage 2: Parse translated JS with Acorn (validates syntax + AST security without executing)
+    const syntaxErr = checkJsSyntax(jsSource);
+    if (syntaxErr) {
       return {
         ok: false,
         steps: [],
@@ -326,46 +457,85 @@ export function executeCustomTraceSync(
         stringSnapshots: [],
         visualHistory: { arrays: {}, strings: {}, matrices: {}, maps: {} },
         stepPointers: {},
-        error: `Syntax error: ${syntaxErr instanceof Error ? syntaxErr.message : String(syntaxErr)}`,
+        error: `Syntax error on line ${syntaxErr.line}: ${syntaxErr.message}`,
       };
     }
 
-    const instrumented = instrumentCustomCode(jsSource);
-    let runner: Function;
-    try {
-      runner = new Function(
-        'input',
-        '__enter',
-        '__step',
-        '__exit',
-        '__guard',
-        'log',
-        'watch',
-        'arrayView',
-        'console',
-        `"use strict";\nlet __hasEnteredMain = false;\nconst __origEnter = __enter;\n__enter = (n, a, l) => { if (n === "main") __hasEnteredMain = true; return __origEnter(n, a, l); };\n${instrumented}\nif (typeof main === "function" && !__hasEnteredMain) { main(); }`
-      );
-    } catch {
-      // Fallback: run validated un-instrumented jsSource if instrumentation hit an unusual construct
-      runner = new Function(
-        'input',
-        '__enter',
-        '__step',
-        '__exit',
-        '__guard',
-        'log',
-        'watch',
-        'arrayView',
-        'console',
-        `"use strict";\n${jsSource}\nif (typeof main === "function") { main(); }`
-      );
+    const ast = parseJsStrict(jsSource);
+    const secErr = checkAstSecurity(ast);
+    if (secErr) {
+      return {
+        ok: false,
+        steps: [],
+        logs: [],
+        codeLines,
+        arraySnapshots: [],
+        stringSnapshots: [],
+        visualHistory: { arrays: {}, strings: {}, matrices: {}, maps: {} },
+        stepPointers: {},
+        error: `Security restriction on line ${secErr.line}: ${secErr.message}`,
+      };
     }
 
-    runner(parsedInput, __enter, __step, __exit, guardSteps, log, watch, arrayView, {
+    const pyRt = createPyRuntime(log);
+    const clRt = createCLikeRuntime(log);
+    const safeArray = createSafeArrayCtor();
+
+    const autoPlan = buildAutoEntryPlan(source, jsSource, parsedInput);
+    const autoTail =
+      autoPlan && /^[A-Za-z_]\w*$/.test(autoPlan.fnName)
+        ? `\nelse if (__shouldAutoRun() && typeof ${autoPlan.fnName} === "function") { const __autoRes = ${autoPlan.fnName}(...__autoArgs); if (__autoRes !== undefined) log(${JSON.stringify(`${autoPlan.fnName}(...) =>`)}, __autoRes); }`
+        : '';
+
+    const instrumented = instrumentCustomCode(jsSource);
+
+    const paramList = [
+      'input',
+      '__enter',
+      '__step',
+      '__exit',
+      '__guard',
+      '__shouldAutoRun',
+      '__autoArgs',
+      '__py',
+      '__cl',
+      'log',
+      'watch',
+      'arrayView',
+      'console',
+      'Array',
+      ...SHADOWED_GLOBALS,
+    ];
+
+    const runner = new Function(
+      ...paramList,
+      `"use strict";\nlet __hasEnteredMain = false;\nconst __origEnter = __enter;\n__enter = (n, a, l) => { if (n === "main") __hasEnteredMain = true; return __origEnter(n, a, l); };\n${instrumented}\nif (typeof main === "function" && !__hasEnteredMain) { main(); }${autoTail}`
+    );
+
+    const undefinedShadows = SHADOWED_GLOBALS.map(() => undefined);
+    runner(
+      parsedInput,
+      __enter,
+      __step,
+      __exit,
+      guardSteps,
+      () => stepCounter === 0,
+      autoPlan ? autoPlan.args : [],
+      pyRt,
+      clRt,
       log,
-      warn: log,
-      error: log,
-    });
+      watch,
+      arrayView,
+      {
+        log,
+        warn: log,
+        error: log,
+      },
+      safeArray,
+      ...undefinedShadows
+    );
+
+    pyRt.flushPrint();
 
     while (nodeStack.length > 0) {
       const leftover = nodeStack.pop()!;
@@ -393,7 +563,7 @@ export function executeCustomTraceSync(
       stringSnapshots,
       visualHistory,
       stepPointers,
-      error: err instanceof Error ? err.message : String(err),
+      error: formatSandboxError(err),
     };
   }
 }
