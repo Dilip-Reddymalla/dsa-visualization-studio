@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import * as Popover from '@radix-ui/react-popover';
 import { toast } from 'sonner';
+import { StudioLogo } from '@/components/brand/StudioLogo';
 import { ConceptFlipModal } from '@/components/motion/ConceptFlipModal';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
@@ -103,10 +104,8 @@ export function StudioHeader({
           <TooltipContent>Toggle DSA Navigator</TooltipContent>
         </Tooltip>
 
-        <div className="flex items-center gap-2 pr-2 border-r border-[var(--border)]">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--primary)]/15 border border-[var(--primary)]/40 text-[var(--primary)]">
-            <Cpu className="h-4 w-4" />
-          </div>
+        <div className="flex items-center gap-2.5 pr-2 border-r border-[var(--border)]">
+          <StudioLogo size={34} />
           <div>
             <h1 className="font-display text-sm font-bold leading-tight tracking-tight">
               DSA Visualization Studio

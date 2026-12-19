@@ -20,6 +20,7 @@ import {
   Timer,
   type LucideIcon,
 } from 'lucide-react';
+import { StudioLogo } from '@/components/brand/StudioLogo';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -191,9 +192,12 @@ export function ExploreHub({
       <section className="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-6 shadow-sm space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--primary)]/35 bg-[var(--primary)]/10 px-3 py-1 text-[11px] font-medium text-[var(--primary)]">
-              <Sparkles className="h-3 w-3" />
-              100% Frontend-Only · Zero Backend · Deterministic Step Engine
+            <div className="flex items-center gap-3">
+              <StudioLogo size={42} />
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--primary)]/35 bg-[var(--primary)]/10 px-3 py-1 text-[11px] font-medium text-[var(--primary)]">
+                <Sparkles className="h-3 w-3" />
+                100% Frontend-Only · Zero Backend · Deterministic Step Engine
+              </div>
             </div>
             <h2 className="mt-3 font-display text-2xl sm:text-3xl font-bold tracking-tight">
               Master Every Data Structure & Algorithm Visually
