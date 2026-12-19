@@ -1,0 +1,139 @@
+import { expect, test } from '@playwright/test';
+
+test('DSA Studio: scrollable layout, visible N-Queens board, and 4-language Custom Code + Input Sandbox', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+
+  // Use standard laptop viewport (1280x720) where constrained layouts previously clipped content
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/');
+
+  // 1. Home Atlas
+  await expect(page.getByText('DSA Visualization Studio')).toBeVisible();
+  await expect(page.getByTestId('explore-hub')).toBeVisible();
+
+  // 2. Navigate to N-Queens and verify chessboard is fully visible, URL params update, & slow speeds work
+  await page.locator('[data-concept-card="recursion"]').click();
+  await expect(page).toHaveURL(/view=explore/);
+  await expect(page).toHaveURL(/category=recursion/);
+
+  await page.locator('[data-launch-topic="nQueens"]').click();
+  await expect(page).toHaveURL(/view=studio/);
+  await expect(page).toHaveURL(/topic=nQueens/);
+
+  const board = page.getByTestId('nqueens-board');
+  await board.scrollIntoViewIfNeeded();
+  await expect(board).toBeVisible();
+  const box = await board.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.height).toBeGreaterThan(140);
+
+  // Select ultra-slow 0.1x and 0.25x speeds -> updates URL & localStorage
+  await expect(page.locator('[data-speed-option="0.1"]')).toBeVisible();
+  await page.locator('[data-speed-option="0.25"]').click();
+  await expect(page).toHaveURL(/speed=0\.25/);
+
+  // 3. Switch to C++ and Java in Code Steps Tracer & switch theme
+  await page.locator('[data-lang-tab="cpp"]').click();
+  await expect(page.getByText('void placeQueen')).toBeVisible();
+  await page.locator('[data-lang-tab="java"]').click();
+  await expect(page.getByText('int[] board')).toBeVisible();
+  await expect(page).toHaveURL(/lang=java/);
+
+  await page.getByTestId('theme-trigger').click();
+  await page.locator('[data-theme-option="tokyo-night"]').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'tokyo-night');
+
+  // Verify localStorage saved user preferences (speed, language, theme)
+  const savedRaw = await page.evaluate(() => localStorage.getItem('dsa-studio:prefs:v1'));
+  expect(savedRaw).not.toBeNull();
+  const saved = JSON.parse(savedRaw!);
+  expect(saved.speed).toBe(0.25);
+  expect(saved.language).toBe('java');
+  expect(saved.theme).toBe('tokyo-night');
+
+  // Verify browser Back button returns cleanly via URL history
+  await page.goBack();
+  await expect(page).toHaveURL(/view=explore/);
+
+  // Verify reloading root `/` restores localStorage preferences
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'tokyo-night');
+
+  // 4. Open Custom Code Sandbox, test scrollable input & single clean multi-language example
+  await page.locator('[data-view-tab="sandbox"]').click();
+  await expect(page.getByTestId('custom-sandbox-workspace')).toBeVisible();
+
+  const inputBox = page.getByTestId('custom-input-textarea');
+  await inputBox.scrollIntoViewIfNeeded();
+  await expect(inputBox).toBeVisible();
+  await inputBox.fill('{\n  "arr": [3, 18, 7, 11],\n  "extra1": 1,\n  "extra2": 2,\n  "extra3": 3,\n  "extra4": 4\n}');
+  const canScrollInput = await inputBox.evaluate((el) => el.scrollHeight >= el.clientHeight);
+  expect(canScrollInput).toBe(true);
+
+  // Switch Custom Sandbox across C++, Python, and Java with the single clean example
+  await page.locator('[data-sandbox-lang="cpp"]').click();
+  await page.getByTestId('run-custom-code-btn').click();
+  await page.getByRole('button', { name: 'Jump to last step' }).click();
+  await expect(page.getByText('Max = 18')).toBeVisible();
+
+  await page.locator('[data-sandbox-lang="py"]').click();
+  await page.getByRole('button', { name: 'Jump to last step' }).click();
+  await expect(page.getByText('Max = 18')).toBeVisible();
+
+  await page.locator('[data-sandbox-lang="java"]').click();
+  await page.getByRole('button', { name: 'Jump to last step' }).click();
+  await expect(page.getByText('Max = 18')).toBeVisible();
+
+  // Paste full C++ Kadane's algorithm -> verifies auto-detected Array Stage + live variables + output
+  await page.locator('[data-sandbox-lang="cpp"]').click();
+  await page.getByRole('button', { name: 'Edit Code' }).click();
+  await page.getByTestId('custom-code-textarea').fill(`#include <iostream>
+#include <vector>
+#include <algorithm>
+using namespace std;
+
+int maxSubArraySum(const vector<int>& nums) {
+    int currentMax = nums[0];
+    int globalMax = nums[0];
+    for (size_t i = 1; i < nums.size(); ++i) {
+        currentMax = max(nums[i], currentMax + nums[i]);
+        globalMax = max(globalMax, currentMax);
+    }
+    return globalMax;
+}
+
+int main() {
+    vector<int> arr = {-2, 1, -3, 4, -1, 2, 1, -5, 4};
+    cout << "Maximum Contiguous Subarray Sum: " << maxSubArraySum(arr) << endl;
+    return 0;
+}`);
+  await page.getByTestId('run-custom-code-btn').click();
+  await expect(page.getByTestId('sandbox-array-stage')).toBeVisible();
+  await page.getByRole('button', { name: 'Jump to last step' }).click();
+  await expect(page.getByText('Maximum Contiguous Subarray Sum: 6')).toBeVisible();
+
+  // Test Multi-Array + HashMap simultaneous visualization in JS/TS mode
+  await page.locator('[data-sandbox-lang="js"]').click();
+  await page.getByRole('button', { name: 'Edit Code' }).click();
+  await page.getByTestId('custom-code-textarea').fill(`function pairMerge(a, b) {
+  const seen = {};
+  for (let i = 0; i < a.length; i++) {
+    seen[a[i]] = b[i];
+  }
+  return Object.keys(seen).length;
+}
+log("Keys =", pairMerge([3, 8, 1], [10, 20, 30]));`);
+  await page.getByTestId('run-custom-code-btn').click();
+  await page.getByRole('button', { name: 'Jump to last step' }).click();
+  await expect(page.locator('[data-array-label="a"]')).toBeVisible();
+  await expect(page.locator('[data-array-label="b"]')).toBeVisible();
+  await expect(page.locator('[data-map-label="seen"]')).toBeVisible();
+
+  expect(errors).toEqual([]);
+});

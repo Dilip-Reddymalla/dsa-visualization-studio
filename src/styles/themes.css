@@ -1,0 +1,151 @@
+/* ==========================================================================
+   DSA Visualization Studio — Two-Layer Theme Token Architecture
+   Layer 1: UI Chrome Tokens
+   Layer 2: Semantic DSA State & Syntax Tokens
+   ========================================================================== */
+
+:root,
+:root[data-theme="manim-blackboard"] {
+  color-scheme: dark;
+  --background: #12151e;
+  --surface: #1a1f2c;
+  --surface-elevated: #22293a;
+  --surface-subtle: #161b26;
+  --border: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.3);
+  --foreground: #f1f5f9;
+  --muted-foreground: #94a3b8;
+  --primary: #58c4dd;
+  --primary-foreground: #09111a;
+
+  /* Semantic DSA Recursion Tokens */
+  --dsa-idle: #262e42;
+  --dsa-active: #58c4dd;
+  --dsa-waiting: #7c8aa6;
+  --dsa-base: #f0ac5f;
+  --dsa-memo: #5cd0b3;
+  --dsa-returned: #4ade80;
+  --dsa-pruned: #c55f73;
+  --dsa-edge: rgba(148, 163, 184, 0.32);
+  --dsa-edge-active: #58c4dd;
+  --dsa-edge-return: #4ade80;
+
+  /* Syntax Highlighting */
+  --syn-keyword: #c792ea;
+  --syn-fn: #58c4dd;
+  --syn-num: #f0ac5f;
+  --syn-str: #5cd0b3;
+  --syn-op: #89ddff;
+  --syn-comment: #64748b;
+  --syn-var: #e2e8f0;
+}
+
+:root[data-theme="catppuccin-mocha"] {
+  color-scheme: dark;
+  --background: #181825;
+  --surface: #1e1e2e;
+  --surface-elevated: #2a2b3d;
+  --surface-subtle: #151521;
+  --border: rgba(180, 190, 254, 0.14);
+  --border-strong: rgba(180, 190, 254, 0.28);
+  --foreground: #cdd6f4;
+  --muted-foreground: #a6adc8;
+  --primary: #cba6f7;
+  --primary-foreground: #11111b;
+
+  --dsa-idle: #313244;
+  --dsa-active: #89b4fa;
+  --dsa-waiting: #9399b2;
+  --dsa-base: #fab387;
+  --dsa-memo: #94e2d5;
+  --dsa-returned: #a6e3a1;
+  --dsa-pruned: #f38ba8;
+  --dsa-edge: rgba(166, 173, 200, 0.28);
+  --dsa-edge-active: #89b4fa;
+  --dsa-edge-return: #a6e3a1;
+
+  --syn-keyword: #cba6f7;
+  --syn-fn: #89b4fa;
+  --syn-num: #fab387;
+  --syn-str: #a6e3a1;
+  --syn-op: #89dceb;
+  --syn-comment: #6c7086;
+  --syn-var: #cdd6f4;
+}
+
+:root[data-theme="tokyo-night"] {
+  color-scheme: dark;
+  --background: #16161e;
+  --surface: #1a1b26;
+  --surface-elevated: #24283b;
+  --surface-subtle: #13141c;
+  --border: rgba(125, 207, 255, 0.14);
+  --border-strong: rgba(125, 207, 255, 0.3);
+  --foreground: #c0caf5;
+  --muted-foreground: #787c99;
+  --primary: #7dcfff;
+  --primary-foreground: #0f111a;
+
+  --dsa-idle: #292e42;
+  --dsa-active: #7dcfff;
+  --dsa-waiting: #737aa2;
+  --dsa-base: #e0af68;
+  --dsa-memo: #73daca;
+  --dsa-returned: #9ece6a;
+  --dsa-pruned: #f7768e;
+  --dsa-edge: rgba(120, 124, 153, 0.32);
+  --dsa-edge-active: #7dcfff;
+  --dsa-edge-return: #9ece6a;
+
+  --syn-keyword: #bb9af7;
+  --syn-fn: #7aa2f7;
+  --syn-num: #ff9e64;
+  --syn-str: #9ece6a;
+  --syn-op: #89ddff;
+  --syn-comment: #565f89;
+  --syn-var: #c0caf5;
+}
+
+:root[data-theme="swiss-paper"] {
+  color-scheme: light;
+  --background: #f6f4ee;
+  --surface: #ffffff;
+  --surface-elevated: #edeae1;
+  --surface-subtle: #f1eee7;
+  --border: rgba(17, 24, 39, 0.12);
+  --border-strong: rgba(17, 24, 39, 0.25);
+  --foreground: #111827;
+  --muted-foreground: #57534e;
+  --primary: #1d4ed8;
+  --primary-foreground: #ffffff;
+
+  --dsa-idle: #e7e5df;
+  --dsa-active: #1d4ed8;
+  --dsa-waiting: #6b7280;
+  --dsa-base: #d97706;
+  --dsa-memo: #0d9488;
+  --dsa-returned: #15803d;
+  --dsa-pruned: #dc2626;
+  --dsa-edge: rgba(17, 24, 39, 0.2);
+  --dsa-edge-active: #1d4ed8;
+  --dsa-edge-return: #15803d;
+
+  --syn-keyword: #7c3aed;
+  --syn-fn: #1d4ed8;
+  --syn-num: #c2410c;
+  --syn-str: #15803d;
+  --syn-op: #0369a1;
+  --syn-comment: #78716c;
+  --syn-var: #111827;
+}
+
+/* Clip-path radial View Transition reveal when switching themes */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
