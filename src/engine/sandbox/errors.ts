@@ -28,3 +28,21 @@ export function formatSandboxError(err: unknown): string {
   }
   return err instanceof Error ? err.message : String(err);
 }
+
+export function extractErrorLine(
+  err: unknown,
+  fallbackMessage?: string,
+  lastActiveLine?: number
+): number | undefined {
+  if (err instanceof SandboxError && err.line !== undefined) {
+    return err.line;
+  }
+  const msg = fallbackMessage ?? formatSandboxError(err);
+  const m = msg.match(/\bon line (\d+)\b/i);
+  if (m) {
+    const parsed = Number(m[1]);
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  }
+  if (lastActiveLine && lastActiveLine > 0) return lastActiveLine;
+  return undefined;
+}

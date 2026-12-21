@@ -196,3 +196,82 @@ export function sanitizeStrictIdentifiers(
   }
   return out;
 }
+
+function extractParamName(param: unknown): string {
+  const p = param as Record<string, unknown> | undefined;
+  if (!p) return '';
+  if (p.type === 'Identifier' && typeof p.name === 'string') return p.name;
+  if (p.type === 'AssignmentPattern') return extractParamName(p.left);
+  if (p.type === 'RestElement') return extractParamName(p.argument);
+  return '';
+}
+
+/**
+ * Finds top-level functions (excluding `main` / internal helpers) ordered by call-graph roots:
+ * functions not called by any other top-level function come first, so helper-first code
+ * (`isPalindrome` above `partition`) auto-runs the true entry function instead of a helper.
+ */
+export function selectEntryFunctionsByCallGraph(
+  ast: Node
+): Array<{ name: string; params: string[] }> {
+  const program = ast as unknown as { body?: Array<Record<string, unknown>> };
+  const decls: Array<{
+    name: string;
+    params: string[];
+    node: Record<string, unknown>;
+  }> = [];
+
+  for (const stmt of program.body ?? []) {
+    if (stmt.type === 'FunctionDeclaration') {
+      const id = stmt.id as { name?: string } | undefined;
+      const name = id?.name;
+      if (!name || name === 'main' || name.startsWith('__')) continue;
+      const rawParams = Array.isArray(stmt.params) ? stmt.params : [];
+      decls.push({
+        name,
+        params: rawParams.map(extractParamName).filter(Boolean),
+        node: stmt,
+      });
+    }
+  }
+
+  if (decls.length <= 1) {
+    return decls.map(({ name, params }) => ({ name, params }));
+  }
+
+  const declaredNames = new Set(decls.map((d) => d.name));
+  const calledByOther = new Set<string>();
+
+  const collectCalls = (node: unknown, currentOwner: string) => {
+    if (!node || typeof node !== 'object') return;
+    const n = node as Record<string, unknown>;
+    if (n.type === 'CallExpression') {
+      const callee = n.callee as { type?: string; name?: string } | undefined;
+      if (
+        callee?.type === 'Identifier' &&
+        callee.name &&
+        callee.name !== currentOwner &&
+        declaredNames.has(callee.name)
+      ) {
+        calledByOther.add(callee.name);
+      }
+    }
+    for (const key of Object.keys(n)) {
+      if (key === 'loc' || key === 'start' || key === 'end') continue;
+      const val = n[key];
+      if (Array.isArray(val)) {
+        for (const item of val) collectCalls(item, currentOwner);
+      } else if (val && typeof val === 'object') {
+        collectCalls(val, currentOwner);
+      }
+    }
+  };
+
+  for (const decl of decls) {
+    collectCalls(decl.node.body, decl.name);
+  }
+
+  const roots = decls.filter((d) => !calledByOther.has(d.name));
+  const rest = decls.filter((d) => calledByOther.has(d.name));
+  return [...roots, ...rest].map(({ name, params }) => ({ name, params }));
+}

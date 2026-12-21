@@ -15,6 +15,8 @@ export interface CustomSandboxResult {
   logs: Array<{ stepIndex: number; text: string }>;
   returnValue?: string;
   error?: string;
+  errorLine?: number;
+  warnings?: string[];
   codeLines: string[];
   arraySnapshots: Array<{ stepIndex: number; array: number[]; label?: string }>;
   stringSnapshots: Array<{ stepIndex: number; text: string; label?: string }>;

@@ -66,6 +66,13 @@ export function CustomSandboxWorkspace() {
   const [stepIndex, setStepIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const activeRunRef = useRef(0);
+  const gutterRef = useRef<HTMLDivElement>(null);
+
+  const editorLines = useMemo(() => code.split(/\r?\n/), [code]);
+  const highlightedErrorLine =
+    result.error && result.errorLine && result.errorLine <= editorLines.length
+      ? result.errorLine
+      : undefined;
 
   const currentStep = result.steps[stepIndex] ?? result.steps[0];
 
@@ -383,6 +390,16 @@ export function CustomSandboxWorkspace() {
               <Badge variant="muted">Web Worker · 2.5s / 1,000-step limit</Badge>
             </div>
             <div className="p-3 font-mono text-xs min-h-[84px] max-h-48 overflow-y-auto space-y-1">
+              {result.warnings && result.warnings.length > 0 && (
+                <div
+                  data-testid="sandbox-warnings-banner"
+                  className="mb-1.5 rounded-lg border border-[var(--dsa-base)]/40 bg-[var(--dsa-base)]/12 px-2.5 py-1.5 text-[11px] text-[var(--dsa-base)]"
+                >
+                  {result.warnings.map((w, idx) => (
+                    <div key={idx}>{w}</div>
+                  ))}
+                </div>
+              )}
               {result.error ? (
                 <div className="flex items-start gap-2 text-[var(--dsa-pruned)]">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
@@ -418,26 +435,70 @@ export function CustomSandboxWorkspace() {
                   Optional global <code className="text-[var(--dsa-active)]">input</code>
                 </span>
               </div>
-              <textarea
-                data-testid="custom-code-textarea"
-                value={code}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setCode(next);
-                  savePreferences({ sandboxCode: next });
-                }}
-                spellCheck={false}
-                wrap="off"
-                rows={12}
-                className="w-full min-h-[260px] max-h-[440px] overflow-auto bg-[var(--surface)] p-3 font-mono text-xs leading-6 outline-none resize-y"
-              />
+              <div className="flex items-stretch bg-[var(--surface)] min-h-[260px] max-h-[440px]">
+                <div
+                  ref={gutterRef}
+                  aria-hidden="true"
+                  className="w-10 shrink-0 select-none overflow-hidden border-r border-[var(--border)] bg-[var(--surface-subtle)] py-3 font-mono text-[11px] leading-6 text-right"
+                >
+                  {editorLines.map((_, idx) => {
+                    const lineNo = idx + 1;
+                    const isErrLine = highlightedErrorLine === lineNo;
+                    return (
+                      <div
+                        key={lineNo}
+                        data-error-line-gutter={isErrLine ? 'true' : undefined}
+                        className={cn(
+                          'px-2',
+                          isErrLine
+                            ? 'bg-[var(--dsa-pruned)]/25 text-[var(--dsa-pruned)] font-bold'
+                            : 'text-[var(--muted-foreground)]/60'
+                        )}
+                      >
+                        {lineNo}
+                      </div>
+                    );
+                  })}
+                </div>
+                <textarea
+                  data-testid="custom-code-textarea"
+                  value={code}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setCode(next);
+                    savePreferences({ sandboxCode: next });
+                  }}
+                  onScroll={(e) => {
+                    if (gutterRef.current) {
+                      gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                    }
+                  }}
+                  spellCheck={false}
+                  wrap="off"
+                  rows={12}
+                  className="flex-1 min-w-0 min-h-[260px] max-h-[440px] overflow-auto bg-[var(--surface)] p-3 font-mono text-xs leading-6 outline-none resize-y"
+                />
+              </div>
               {result.error && (
                 <div
                   data-testid="sandbox-error-banner"
-                  className="flex items-start gap-2 border-t border-[var(--dsa-pruned)]/40 bg-[var(--dsa-pruned)]/12 px-3 py-2 font-mono text-xs text-[var(--dsa-pruned)]"
+                  className="flex flex-col gap-1 border-t border-[var(--dsa-pruned)]/40 bg-[var(--dsa-pruned)]/12 px-3 py-2 font-mono text-xs text-[var(--dsa-pruned)]"
                 >
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                  <span className="break-words">{result.error}</span>
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span className="break-words">{result.error}</span>
+                  </div>
+                  {highlightedErrorLine && (
+                    <div
+                      data-testid="sandbox-error-line-preview"
+                      className="rounded border border-[var(--dsa-pruned)]/35 bg-[var(--surface)]/80 px-2 py-1 text-[11px] text-[var(--foreground)] overflow-x-auto whitespace-pre"
+                    >
+                      <span className="text-[var(--dsa-pruned)] font-semibold mr-2">
+                        L{highlightedErrorLine}:
+                      </span>
+                      {editorLines[highlightedErrorLine - 1]}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

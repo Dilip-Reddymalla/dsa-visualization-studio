@@ -338,8 +338,12 @@ int main() {
       cloneValueParams: true,
       extraTransform: (line, ctx) => {
         let out = rewriteCoutAnywhere(line);
+        out = mapOutsideStrings(out, (seg) => seg.replace(/\.emplace_back\(/g, '.push_back('));
         out = rewritePushBack(out, ctx.stringVars);
         out = convertBraceInitArrays(out);
+        out = rewriteBalancedMethodCalls(out, 'substr', (recv, args) =>
+          args.length === 1 || args.length === 2 ? `__cl.substr(${recv}, ${args.join(', ')})` : null
+        );
         out = rewriteBalancedMethodCalls(out, 'front', (recv, args) =>
           args.length === 0 ? `(Array.isArray(${recv}) ? ${recv}[0] : ${recv}.front())` : null
         );
@@ -357,6 +361,17 @@ int main() {
             .replace(/\bisalpha\s*\(/g, '__cl.isAlpha(')
             .replace(/\bisdigit\s*\(/g, '__cl.isDigit(')
             .replace(/\bmake_pair\s*\(\s*([^,]+),\s*([^)]+)\)/g, '({ first: $1, second: $2 })')
+            .replace(/\bmake_tuple\s*\(/g, '[')
+            .replace(/\bget<(\d+)>\s*\(\s*([^)]+)\s*\)/g, '$2[$1]')
+            .replace(/\baccumulate\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*,\s*([^)]+)\)/g, '__cl.accumulate($1, $2)')
+            .replace(/\bcount\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*,\s*([^)]+)\)/g, '__cl.countVal($1, $2)')
+            .replace(/\bfill\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*,\s*([^)]+)\)/g, '$1.fill($2)')
+            .replace(/\*min_element\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*\)/g, '__cl.minVal($1)')
+            .replace(/\*max_element\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*\)/g, '__cl.maxVal($1)')
+            .replace(/\blower_bound\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*,\s*([^)]+)\)\s*-\s*\1\.begin\(\)/g, '__cl.lowerBound($1, $2)')
+            .replace(/\blower_bound\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*,\s*([^)]+)\)/g, '__cl.lowerBound($1, $2)')
+            .replace(/\bupper_bound\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*,\s*([^)]+)\)\s*-\s*\1\.begin\(\)/g, '__cl.upperBound($1, $2)')
+            .replace(/\bupper_bound\s*\(\s*([A-Za-z_]\w*)\.begin\(\)\s*,\s*\1\.end\(\)\s*,\s*([^)]+)\)/g, '__cl.upperBound($1, $2)')
             .replace(/\bswap\s*\(([^()]+)\)/g, (m, inner) => {
               const args = splitTopLevelCommaList(inner);
               return args.length === 2 ? `[${args[0]}, ${args[1]}] = [${args[1]}, ${args[0]}]` : m;

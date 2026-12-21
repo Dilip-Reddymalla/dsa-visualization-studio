@@ -1,10 +1,16 @@
+import type { Node } from 'acorn';
 import { TraceRecorder } from '@/engine/trace/TraceRecorder';
 import { getSandboxAdapter } from './adapters';
 import { createCLikeRuntime } from './adapters/cLikeRuntime';
 import { createPyRuntime } from './adapters/pyRuntime';
-import { formatSandboxError } from './errors';
+import { extractErrorLine, formatSandboxError } from './errors';
 import { instrumentCustomCode } from './instrumenter';
-import { checkAstSecurity, checkJsSyntax, parseJsStrict } from './jsSyntax';
+import {
+  checkAstSecurity,
+  checkJsSyntax,
+  parseJsStrict,
+  selectEntryFunctionsByCallGraph,
+} from './jsSyntax';
 import type {
   CustomSandboxResult,
   MultiVisualHistory,
@@ -87,21 +93,32 @@ interface AutoEntryPlan {
 function buildAutoEntryPlan(
   rawSource: string,
   jsSource: string,
-  parsedInput: unknown
+  parsedInput: unknown,
+  ast?: Node
 ): AutoEntryPlan | null {
-  const fnRe = /^\s*function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{/gm;
-  let match: RegExpExecArray | null;
   let entryName: string | null = null;
   let paramNames: string[] = [];
 
-  while ((match = fnRe.exec(jsSource)) !== null) {
-    const candidate = match[1];
-    if (candidate === 'main') continue;
-    entryName = candidate;
-    paramNames = splitTopLevelCommaList(match[2])
-      .map((p) => p.split(/[=:]/)[0].trim())
-      .filter((n) => /^[A-Za-z_]\w*$/.test(n));
-    break;
+  if (ast) {
+    const ranked = selectEntryFunctionsByCallGraph(ast);
+    if (ranked.length > 0) {
+      entryName = ranked[0].name;
+      paramNames = ranked[0].params;
+    }
+  }
+
+  if (!entryName) {
+    const fnRe = /^\s*function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{/gm;
+    let match: RegExpExecArray | null;
+    while ((match = fnRe.exec(jsSource)) !== null) {
+      const candidate = match[1];
+      if (candidate === 'main') continue;
+      entryName = candidate;
+      paramNames = splitTopLevelCommaList(match[2])
+        .map((p) => p.split(/[=:]/)[0].trim())
+        .filter((n) => /^[A-Za-z_]\w*$/.test(n));
+      break;
+    }
   }
 
   if (!entryName) return null;
@@ -393,12 +410,16 @@ export function executeCustomTraceSync(
     rec.returnCall(nodeId, line, formatted, `Return ${formatted}`, `return ${formatted}`);
   };
 
-  const log = (...args: unknown[]) => {
-    guardSteps();
+  const pushLog = (...args: unknown[]) => {
     const text = args.map(formatVal).join(' ');
     if (logs.length < MAX_LOGS) {
       logs.push({ stepIndex: rec.getSteps().length, text });
     }
+  };
+
+  const log = (...args: unknown[]) => {
+    guardSteps();
+    pushLog(...args);
   };
 
   const watch = (key: string, val: unknown) => {
@@ -424,6 +445,8 @@ export function executeCustomTraceSync(
     }
   };
 
+  const warnings: string[] = [];
+
   try {
     const adapter = getSandboxAdapter(lang);
 
@@ -440,6 +463,7 @@ export function executeCustomTraceSync(
         visualHistory: { arrays: {}, strings: {}, matrices: {}, maps: {} },
         stepPointers: {},
         error: userSyntaxErr,
+        errorLine: extractErrorLine(null, userSyntaxErr),
       };
     }
 
@@ -448,6 +472,7 @@ export function executeCustomTraceSync(
     // Stage 2: Parse translated JS with Acorn (validates syntax + AST security without executing)
     const syntaxErr = checkJsSyntax(jsSource);
     if (syntaxErr) {
+      const errorMsg = `Syntax error on line ${syntaxErr.line}: ${syntaxErr.message}`;
       return {
         ok: false,
         steps: [],
@@ -457,13 +482,15 @@ export function executeCustomTraceSync(
         stringSnapshots: [],
         visualHistory: { arrays: {}, strings: {}, matrices: {}, maps: {} },
         stepPointers: {},
-        error: `Syntax error on line ${syntaxErr.line}: ${syntaxErr.message}`,
+        error: errorMsg,
+        errorLine: syntaxErr.line,
       };
     }
 
     const ast = parseJsStrict(jsSource);
     const secErr = checkAstSecurity(ast);
     if (secErr) {
+      const errorMsg = `Security restriction on line ${secErr.line}: ${secErr.message}`;
       return {
         ok: false,
         steps: [],
@@ -473,21 +500,30 @@ export function executeCustomTraceSync(
         stringSnapshots: [],
         visualHistory: { arrays: {}, strings: {}, matrices: {}, maps: {} },
         stepPointers: {},
-        error: `Security restriction on line ${secErr.line}: ${secErr.message}`,
+        error: errorMsg,
+        errorLine: secErr.line,
       };
     }
 
-    const pyRt = createPyRuntime(log);
+    const pyRt = createPyRuntime(log, pushLog);
     const clRt = createCLikeRuntime(log);
     const safeArray = createSafeArrayCtor();
 
-    const autoPlan = buildAutoEntryPlan(source, jsSource, parsedInput);
+    const autoPlan = buildAutoEntryPlan(source, jsSource, parsedInput, ast);
     const autoTail =
       autoPlan && /^[A-Za-z_]\w*$/.test(autoPlan.fnName)
         ? `\nelse if (__shouldAutoRun() && typeof ${autoPlan.fnName} === "function") { const __autoRes = ${autoPlan.fnName}(...__autoArgs); if (__autoRes !== undefined) log(${JSON.stringify(`${autoPlan.fnName}(...) =>`)}, __autoRes); }`
         : '';
 
-    const instrumented = instrumentCustomCode(jsSource);
+    let instrumented = jsSource;
+    try {
+      instrumented = instrumentCustomCode(jsSource);
+    } catch {
+      warnings.push(
+        'Step-by-step tracing skipped for an unsupported syntax construct; running untraced.'
+      );
+      instrumented = jsSource;
+    }
 
     const paramList = [
       'input',
@@ -513,29 +549,31 @@ export function executeCustomTraceSync(
     );
 
     const undefinedShadows = SHADOWED_GLOBALS.map(() => undefined);
-    runner(
-      parsedInput,
-      __enter,
-      __step,
-      __exit,
-      guardSteps,
-      () => stepCounter === 0,
-      autoPlan ? autoPlan.args : [],
-      pyRt,
-      clRt,
-      log,
-      watch,
-      arrayView,
-      {
+    try {
+      runner(
+        parsedInput,
+        __enter,
+        __step,
+        __exit,
+        guardSteps,
+        () => stepCounter === 0,
+        autoPlan ? autoPlan.args : [],
+        pyRt,
+        clRt,
         log,
-        warn: log,
-        error: log,
-      },
-      safeArray,
-      ...undefinedShadows
-    );
-
-    pyRt.flushPrint();
+        watch,
+        arrayView,
+        {
+          log,
+          warn: log,
+          error: log,
+        },
+        safeArray,
+        ...undefinedShadows
+      );
+    } finally {
+      pyRt.flushPrint();
+    }
 
     while (nodeStack.length > 0) {
       const leftover = nodeStack.pop()!;
@@ -547,6 +585,7 @@ export function executeCustomTraceSync(
       ok: true,
       steps: rec.getSteps(),
       logs,
+      warnings: warnings.length > 0 ? warnings : undefined,
       codeLines,
       arraySnapshots,
       stringSnapshots,
@@ -554,16 +593,19 @@ export function executeCustomTraceSync(
       stepPointers,
     };
   } catch (err) {
+    const errorMsg = formatSandboxError(err);
     return {
       ok: false,
       steps: rec.getSteps(),
       logs,
+      warnings: warnings.length > 0 ? warnings : undefined,
       codeLines,
       arraySnapshots,
       stringSnapshots,
       visualHistory,
       stepPointers,
-      error: formatSandboxError(err),
+      error: errorMsg,
+      errorLine: extractErrorLine(err, errorMsg, lastActiveLine),
     };
   }
 }

@@ -73,12 +73,25 @@ export const javaAdapter: LanguageAdapter = {
       unwrapOuterClass: true,
       extraTransform: (line) => {
         let out = convertBraceInitArrays(line);
+        out = mapOutsideStrings(out, (seg) =>
+          seg
+            .replace(JAVA_CLONE_LIST_RE, 'structuredClone($1)')
+            .replace(JAVA_EMPTY_LIST_RE, '[]')
+            .replace(/\bInteger::sum\b/g, '((__a, __b) => __a + __b)')
+            .replace(/(\([^)]*\)|[A-Za-z_]\w*)\s*->\s*/g, '$1 => ')
+        );
 
         out = rewriteBalancedMethodCalls(out, 'equals', (recv, args, negated) =>
           args.length === 1 ? (negated ? `(${recv} !== ${args[0]})` : `(${recv} === ${args[0]})`) : null
         );
         out = rewriteBalancedMethodCalls(out, 'getOrDefault', (recv, args) =>
           args.length === 2 ? `__cl.getOrDef(${recv}, ${args[0]}, ${args[1]})` : null
+        );
+        out = rewriteBalancedMethodCalls(out, 'computeIfAbsent', (recv, args) =>
+          args.length === 2 ? `__cl.computeIfAbsent(${recv}, ${args[0]}, ${args[1]})` : null
+        );
+        out = rewriteBalancedMethodCalls(out, 'merge', (recv, args) =>
+          args.length === 3 ? `__cl.mergeMap(${recv}, ${args[0]}, ${args[1]}, ${args[2]})` : null
         );
         out = rewriteBalancedMethodCalls(out, 'remove', (recv, args) =>
           args.length === 1 ? `__cl.remove(${recv}, ${args[0]})` : null
@@ -89,6 +102,10 @@ export const javaAdapter: LanguageAdapter = {
 
         out = out
           .replace(/System\.out\.println?\s*\(/g, 'log(')
+          .replace(/\bString\.format\s*\(/g, '__cl.format(')
+          .replace(/\bCollections\.min\s*\(/g, '__cl.minVal(')
+          .replace(/\bCollections\.max\s*\(/g, '__cl.maxVal(')
+          .replace(/\.toCharArray\(\)/g, '.split("")')
           .replace(/new\s+StringBuilder\s*\(([^)]*)\)/g, '__cl.sb($1)')
           .replace(/\bArrays\.fill\s*\(\s*([^,]+),\s*([^)]+)\)/g, '$1.fill($2)')
           .replace(/\bArrays\.sort\s*\(\s*([^,)]+)\s*\)/g, '__cl.sort($1, false)')

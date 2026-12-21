@@ -1,3 +1,4 @@
+import { SandboxError } from '../errors';
 import { sanitizeStrictIdentifiers } from '../jsSyntax';
 import {
   countDelimitersOutsideStrings,
@@ -437,9 +438,128 @@ export interface CLikeOptions {
   ) => string;
 }
 
+interface CLikePass1Info {
+  classesToUnwrap: Set<string>;
+  typeAliases: Map<string, string>;
+  templateTypeParams: Set<string>;
+}
+
+function expandTypeAliases(line: string, aliases: Map<string, string>): string {
+  if (aliases.size === 0) return line;
+  return mapOutsideStrings(line, (seg) => {
+    let out = seg;
+    for (const [alias, target] of aliases) {
+      const re = new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
+      out = out.replace(re, target);
+    }
+    return out;
+  });
+}
+
+function analyzeCLikePass1(lines: string[], opts: CLikeOptions): CLikePass1Info {
+  const classesToUnwrap = new Set<string>(opts.unwrapOuterClass ? ['Solution', 'Main'] : []);
+  const typeAliases = new Map<string, string>();
+  const templateTypeParams = new Set<string>();
+  const classStack: Array<{ name: string; depth: number }> = [];
+  let braceDepth = 0;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const lineNo = idx + 1;
+    const stripped = stripLineComment(lines[idx], '//');
+    const trimmed = stripped.trim();
+    if (!trimmed) continue;
+
+    // Early line-numbered unsupported construct checks
+    if (/^#define\s+[A-Za-z_]\w*\(/.test(trimmed)) {
+      throw new SandboxError(
+        `Function-like macro '${trimmed.split(')')[0]})' is not supported; write a regular helper function instead.`,
+        'transpile',
+        lineNo
+      );
+    }
+
+    const codeOnly = mapOutsideStrings(trimmed, (s) => s);
+    if (/(?:\bstd::)?\bcin\s*>>/.test(trimmed)) {
+      // Only trigger outside strings
+      let foundOutside = false;
+      mapOutsideStrings(trimmed, (seg) => {
+        if (/\b(?:std::)?cin\s*>>/.test(seg)) foundOutside = true;
+        return seg;
+      });
+      if (foundOutside) {
+        throw new SandboxError(
+          "Interactive 'cin >>' input is not supported in browser sandbox; pass inputs via Custom Input (JSON) using global 'input'.",
+          'transpile',
+          lineNo
+        );
+      }
+    }
+
+    let scannerFound = false;
+    mapOutsideStrings(codeOnly, (seg) => {
+      if (/\bnew\s+Scanner\s*\(/.test(seg)) scannerFound = true;
+      return seg;
+    });
+    if (scannerFound) {
+      throw new SandboxError(
+        "Java 'Scanner' interactive input is not supported in browser sandbox; pass inputs via Custom Input (JSON) using global 'input'.",
+        'transpile',
+        lineNo
+      );
+    }
+
+    // Collect template type parameter names (`template<typename T, class U>`)
+    const tplMatch = trimmed.match(/\btemplate\s*<([^>]+)>/);
+    if (tplMatch) {
+      for (const m of tplMatch[1].matchAll(/\b(?:typename|class)\s+([A-Za-z_]\w*)/g)) {
+        templateTypeParams.add(m[1]);
+      }
+    }
+
+    // Collect `using Alias = Type;` and simple `typedef Existing Alias;`
+    const usingMatch = trimmed.match(/^using\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*;$/);
+    if (usingMatch && usingMatch[1] !== 'namespace') {
+      typeAliases.set(usingMatch[1], expandTypeAliases(usingMatch[2].trim(), typeAliases));
+    }
+    const typedefMatch = trimmed.match(/^typedef\s+(.+?)\s+([A-Za-z_]\w*)\s*;$/);
+    if (typedefMatch) {
+      typeAliases.set(typedefMatch[2], expandTypeAliases(typedefMatch[1].trim(), typeAliases));
+    }
+
+    const classStartMatch = trimmed.match(
+      /^(?:(?:public|private|final)\s+)*(?:class|struct)\s+([A-Za-z_]\w*)(?:\s*:\s*[^{]+)?\s*\{/
+    );
+    if (classStartMatch) {
+      braceDepth += 1;
+      classStack.push({ name: classStartMatch[1], depth: braceDepth });
+      continue;
+    }
+
+    const active = classStack[classStack.length - 1];
+    if (active && /^\};?$/.test(trimmed) && braceDepth === active.depth) {
+      braceDepth -= 1;
+      classStack.pop();
+      continue;
+    }
+
+    if (
+      opts.unwrapOuterClass &&
+      active &&
+      /^(?:public\s+static\s+void|int|void)\s+main\s*\([^)]*\)\s*\{/.test(trimmed)
+    ) {
+      classesToUnwrap.add(active.name);
+    }
+
+    braceDepth += countDelimitersOutsideStrings(trimmed).brace;
+  }
+
+  return { classesToUnwrap, typeAliases, templateTypeParams };
+}
+
 export function transpileCLikeSource(source: string, opts: CLikeOptions): string {
   const rawLines = stripCBlockCommentsLineAligned(source).split(/\r?\n/);
   const lines = foldMultilineHeaders(rawLines);
+  const { classesToUnwrap, typeAliases, templateTypeParams } = analyzeCLikePass1(lines, opts);
 
   interface ClassFrame {
     name: string;
@@ -447,9 +567,10 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
     unwrap: boolean;
   }
   const classStack: ClassFrame[] = [];
-  const customClasses = new Set<string>();
+  const customClasses = new Set<string>(templateTypeParams);
   const floatVars = new Set<string>();
   const stringVars = new Set<string>();
+  const containerVars = new Set<string>();
   const forwardDefaults = new Map<string, string[]>();
   let braceDepth = 0;
 
@@ -466,14 +587,15 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
         return `const ${defineConstMatch[1]} = ${val};`;
       }
 
-      // Neutralize other preprocessor directives, namespaces, imports, packages, typedefs
+      // Neutralize other preprocessor directives, namespaces, imports, packages, typedefs, standalone template<>
       if (
         trimmed.startsWith('#') ||
         /^using\s+namespace\s+\w+\s*;/.test(trimmed) ||
         /^using\s+[A-Za-z_]\w*\s*=.*;/.test(trimmed) ||
         /^typedef\s+.*;/.test(trimmed) ||
         /^import\s+[\w.*]+\s*;/.test(trimmed) ||
-        /^package\s+[\w.]+\s*;/.test(trimmed)
+        /^package\s+[\w.]+\s*;/.test(trimmed) ||
+        /^template\s*<[^>]*>\s*$/.test(trimmed)
       ) {
         return `// ${trimmed}`;
       }
@@ -486,8 +608,7 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
         const [, indent, , className] = classStartMatch;
         braceDepth += 1;
         const shouldUnwrap =
-          Boolean(opts.unwrapOuterClass) &&
-          (className === 'Solution' || className === 'Main');
+          Boolean(opts.unwrapOuterClass) && classesToUnwrap.has(className);
         classStack.push({ name: className, depth: braceDepth, unwrap: shouldUnwrap });
         if (shouldUnwrap) {
           return `// ${trimmed}`;
@@ -497,6 +618,8 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
       }
 
       let line = opts.stripStdPrefix ? stripped.replace(/\bstd::/g, '') : stripped;
+      line = line.replace(/^(\s*)template\s*<[^>]*>\s+/, '$1');
+      line = expandTypeAliases(line, typeAliases);
 
       const activeClass = classStack[classStack.length - 1];
       const delta = countDelimitersOutsideStrings(line).brace;
@@ -682,13 +805,16 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
           '$1for (let [__ptr_$2, $2] of Array.from($3).map((__v, __k) => [__k, __v])) { $4 }'
         );
 
-      // Track float/double & string local variable declarations before stripping types
+      // Track float/double, string & container local variable declarations before stripping types
       const trackDeclMatch = line.match(
         new RegExp(`^\\s*(?:(?:const|final|static)\\s+)?(${typePat})\\s+([A-Za-z_]\\w*)\\b`)
       );
       if (trackDeclMatch) {
         if (FLOAT_TYPE_RE.test(trackDeclMatch[1])) floatVars.add(trackDeclMatch[2]);
         if (STRING_TYPE_RE.test(trackDeclMatch[1])) stringVars.add(trackDeclMatch[2]);
+        if (PASS_BY_VAL_CONTAINER_RE.test(trackDeclMatch[1].trim())) {
+          containerVars.add(trackDeclMatch[2]);
+        }
       }
 
       // Class field declarations inside non-unwrapped JS class (`int val;` / `static int count = 0;` / `TrieNode* child[26];`)
@@ -797,6 +923,17 @@ export function transpileCLikeSource(source: string, opts: CLikeOptions): string
           return `${pfx}${declPrefix}${name};`;
         })
         .replace(forTypeRe, 'for (let ');
+
+      // C++ value-copy semantics on container variable assignment (`vector<int> b = a;` / `b = a;`)
+      if (opts.cloneValueParams && containerVars.size > 0) {
+        line = line.replace(
+          /^(\s*(?:let\s+)?)([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*;/,
+          (m, declPfx, lhs, rhs) =>
+            containerVars.has(lhs) && containerVars.has(rhs) && lhs !== rhs
+              ? `${declPfx}${lhs} = __cl.cloneVal(${rhs});`
+              : m
+        );
+      }
 
       // Char arithmetic + integer division + math builtins
       line = rewriteCharArithmetic(line);

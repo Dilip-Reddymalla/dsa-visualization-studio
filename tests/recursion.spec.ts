@@ -313,5 +313,18 @@ runVoid();`);
   });
   expect(distinctReturnFills).toBe(4);
 
+  // Verify line-numbered editor error highlight on failing C++ line
+  await page.locator('[data-sandbox-lang="cpp"]').click();
+  await page.getByRole('button', { name: 'Edit Code' }).click();
+  await page.getByTestId('custom-code-textarea').fill(`int main() {
+  int x = 1;
+  cin >> x;
+  return 0;
+}`);
+  await page.getByTestId('run-custom-code-btn').click();
+  await expect(page.getByTestId('sandbox-error-banner')).toContainText('line 3');
+  await expect(page.getByTestId('sandbox-error-line-preview')).toContainText('L3:');
+  await expect(page.locator('[data-error-line-gutter="true"]')).toContainText('3');
+
   expect(errors).toEqual([]);
 });

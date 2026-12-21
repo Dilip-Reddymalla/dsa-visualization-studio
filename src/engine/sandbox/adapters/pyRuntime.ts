@@ -1,4 +1,7 @@
-export function createPyRuntime(logFn: (...args: unknown[]) => void) {
+export function createPyRuntime(
+  logFn: (...args: unknown[]) => void,
+  flushLogFn: (...args: unknown[]) => void = logFn
+) {
   const isTruthy = (v: unknown): boolean => {
     if (v === null || v === undefined || v === false || v === 0 || v === '') return false;
     if (typeof v === 'number' && Number.isNaN(v)) return false;
@@ -487,7 +490,7 @@ export function createPyRuntime(logFn: (...args: unknown[]) => void) {
   };
   const flushPrint = () => {
     if (printBuffer) {
-      logFn(printBuffer);
+      flushLogFn(printBuffer);
       printBuffer = '';
     }
   };

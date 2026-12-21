@@ -319,9 +319,9 @@ export function createCLikeRuntime(logFn: (...args: unknown[]) => void) {
 
   const eq = (a: unknown, b: unknown): boolean => a === b;
 
-  const printf = (fmt: string, ...args: unknown[]) => {
+  const formatTemplate = (fmt: string, ...args: unknown[]): string => {
     let idx = 0;
-    const formatted = String(fmt).replace(/%(?:\.(\d+))?([dfsuxc%])/g, (m, prec, spec) => {
+    return String(fmt).replace(/%(?:\.(\d+))?([dfsuxc%])/g, (m, prec, spec) => {
       if (spec === '%') return '%';
       const val = args[idx++];
       if (val === undefined) return m;
@@ -329,7 +329,100 @@ export function createCLikeRuntime(logFn: (...args: unknown[]) => void) {
       if (spec === 'd') return String(Math.trunc(Number(val)));
       return String(val);
     });
-    logFn(formatted.replace(/\\n$/g, ''));
+  };
+
+  const printf = (fmt: string, ...args: unknown[]) => {
+    logFn(formatTemplate(fmt, ...args).replace(/\\n$/g, ''));
+  };
+
+  const cloneVal = <T>(v: T): T =>
+    v !== null && typeof v === 'object' ? structuredClone(v) : v;
+
+  const substr = (s: unknown, pos: number, len?: number): string => {
+    const str = String(s);
+    const start = pos < 0 ? Math.max(0, str.length + pos) : pos;
+    return len === undefined ? str.slice(start) : str.slice(start, start + Math.max(0, len));
+  };
+
+  const accumulate = (arr: unknown[], init = 0): number =>
+    arr.reduce<number>((acc, v) => acc + Number(v), Number(init));
+
+  const countVal = (arr: unknown[], target: unknown): number =>
+    arr.reduce<number>((acc, v) => (v === target ? acc + 1 : acc), 0);
+
+  const minVal = (arr: unknown[]): unknown => {
+    if (arr.length === 0) return undefined;
+    return arr.reduce((best, cur) => (compareItem(cur, best) < 0 ? cur : best), arr[0]);
+  };
+
+  const maxVal = (arr: unknown[]): unknown => {
+    if (arr.length === 0) return undefined;
+    return arr.reduce((best, cur) => (compareItem(cur, best) > 0 ? cur : best), arr[0]);
+  };
+
+  const lowerBound = (arr: unknown[], target: unknown): number => {
+    let lo = 0;
+    let hi = arr.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (compareItem(arr[mid], target) < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  const upperBound = (arr: unknown[], target: unknown): number => {
+    let lo = 0;
+    let hi = arr.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (compareItem(arr[mid], target) <= 0) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  const computeIfAbsent = (
+    m: unknown,
+    k: unknown,
+    factory: (key: unknown) => unknown
+  ): unknown => {
+    if (m instanceof Map) {
+      if (!m.has(k)) m.set(k, factory(k));
+      return m.get(k);
+    }
+    if (m && typeof m === 'object') {
+      const rec = m as Record<string, unknown>;
+      const key = String(k);
+      if (!Object.prototype.hasOwnProperty.call(rec, key)) rec[key] = factory(k);
+      return rec[key];
+    }
+    return factory(k);
+  };
+
+  const mergeMap = (
+    m: unknown,
+    k: unknown,
+    val: unknown,
+    remapper: (oldV: unknown, newV: unknown) => unknown
+  ): unknown => {
+    if (m instanceof Map) {
+      const next = m.has(k) ? remapper(m.get(k), val) : val;
+      if (next === null || next === undefined) m.delete(k);
+      else m.set(k, next);
+      return next;
+    }
+    if (m && typeof m === 'object') {
+      const rec = m as Record<string, unknown>;
+      const key = String(k);
+      const next = Object.prototype.hasOwnProperty.call(rec, key)
+        ? remapper(rec[key], val)
+        : val;
+      if (next === null || next === undefined) delete rec[key];
+      else rec[key] = next;
+      return next;
+    }
+    return val;
   };
 
   return {
@@ -347,6 +440,17 @@ export function createCLikeRuntime(logFn: (...args: unknown[]) => void) {
     sort,
     eq,
     printf,
+    format: (fmt: string, ...args: unknown[]) => formatTemplate(fmt, ...args),
+    cloneVal,
+    substr,
+    accumulate,
+    countVal,
+    minVal,
+    maxVal,
+    lowerBound,
+    upperBound,
+    computeIfAbsent,
+    mergeMap,
     isAlnum: (c: string) => /^[a-zA-Z0-9]$/.test(String(c)),
     isAlpha: (c: string) => /^[a-zA-Z]$/.test(String(c)),
     isDigit: (c: string) => /^[0-9]$/.test(String(c)),

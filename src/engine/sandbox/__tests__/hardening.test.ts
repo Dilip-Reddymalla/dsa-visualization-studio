@@ -268,4 +268,155 @@ public class Main {
     expect(jOut).toContain('mod=1000000007');
     expect(jOut).toContain('rows=2');
   });
+
+  it('runs exact LeetCode C++ palindrome partition snippet (including helper-first order) with {"s":"aab"}', () => {
+    const res1 = runCase(
+      'cpp',
+      `class Solution {
+public:
+    vector<vector<string>> partition(string s) {
+        vector<vector<string>> ans;
+        vector<string> temp;
+        palinPart(s,ans,temp,0);
+        return ans;
+    }
+    void palinPart(string& s, vector<vector<string>>& ans, vector<string>& temp, int index){
+        if(index==s.length()){
+            ans.push_back(temp);
+            return;
+        }
+        for(int i=index;i<s.length();++i){
+            if(isPalindrome(s,index,i)){
+                temp.push_back(s.substr(index,i-index+1));
+                palinPart(s,ans,temp,i+1);
+                temp.pop_back();
+            }
+        }
+        return;
+    }
+    bool isPalindrome(string s, int start,int end){
+        while(start<=end){
+            if(s[start]!=s[end]) return false;
+            start++;
+            end--;
+        }
+        return true;
+    }
+};`,
+      '{"s":"aab"}'
+    );
+    expect(res1.ok, res1.error).toBe(true);
+    expect(res1.logs.map((l) => l.text).join('\n')).toContain('[["a","a","b"],["aa","b"]]');
+
+    // Helpers placed BEFORE partition -> call-graph root still selects partition("aab")!
+    const res2 = runCase(
+      'cpp',
+      `class Solution {
+public:
+    bool isPalindrome(string s, int start, int end) {
+        while (start <= end) {
+            if (s[start] != s[end]) return false;
+            start++;
+            end--;
+        }
+        return true;
+    }
+    void palinPart(string& s, vector<vector<string>>& ans, vector<string>& temp, int index) {
+        if (index == s.length()) {
+            ans.push_back(temp);
+            return;
+        }
+        for (int i = index; i < s.length(); ++i) {
+            if (isPalindrome(s, index, i)) {
+                temp.push_back(s.substr(index, i - index + 1));
+                palinPart(s, ans, temp, i + 1);
+                temp.pop_back();
+            }
+        }
+    }
+    vector<vector<string>> partition(string s) {
+        vector<vector<string>> ans;
+        vector<string> temp;
+        palinPart(s, ans, temp, 0);
+        return ans;
+    }
+};`,
+      '{"s":"aab"}'
+    );
+    expect(res2.ok, res2.error).toBe(true);
+    expect(res2.logs.map((l) => l.text).join('\n')).toContain('[["a","a","b"],["aa","b"]]');
+  });
+
+  it('supports C++ using/typedef, template<>, copy-on-assign, STL algorithms & Java arbitrary main-class, format, computeIfAbsent, merge', () => {
+    const cppRes = runCase(
+      'cpp',
+      `using ll = long long;
+typedef vector<int> vi;
+template<typename T>
+T pickMax(T a, T b) { return a > b ? a : b; }
+
+int main() {
+    vi a = {1, 2, 2, 4, 7};
+    vi b = a;
+    b[0] = 99;
+    b.emplace_back(5);
+    ll sumA = accumulate(a.begin(), a.end(), 0);
+    int c2 = count(a.begin(), a.end(), 2);
+    int lb = lower_bound(a.begin(), a.end(), 4) - a.begin();
+    int mx = pickMax(*max_element(a.begin(), a.end()), 3);
+    cout << "a0=" << a[0] << " b0=" << b[0] << " sum=" << sumA << " c2=" << c2 << " lb=" << lb << " mx=" << mx << endl;
+    return 0;
+}`
+    );
+    expect(cppRes.ok, cppRes.error).toBe(true);
+    expect(cppRes.logs.map((l) => l.text).join('\n')).toContain(
+      'a0=1 b0=99 sum=16 c2=2 lb=3 mx=7'
+    );
+
+    const javaRes = runCase(
+      'java',
+      `import java.util.*;
+public class App {
+    public static void main(String[] args) {
+        Map<String, List<Integer>> adj = new TreeMap<>();
+        adj.computeIfAbsent("a", k -> new ArrayList<>()).add(5);
+        adj.computeIfAbsent("a", k -> new ArrayList<>()).add(9);
+        Map<String, Integer> counts = new HashMap<>();
+        counts.merge("x", 2, Integer::sum);
+        counts.merge("x", 3, Integer::sum);
+        String msg = String.format("n=%d min=%d count=%d", adj.get("a").size(), Collections.min(adj.get("a")), counts.get("x"));
+        System.out.println(msg);
+    }
+}`
+    );
+    expect(javaRes.ok, javaRes.error).toBe(true);
+    expect(javaRes.logs.map((l) => l.text).join('\n')).toContain('n=2 min=5 count=5');
+  });
+
+  it('reports clear line-numbered unsupported construct diagnostics and flushes partial stdout on error', () => {
+    const cinRes = runCase('cpp', 'int main() {\n  int x;\n  cin >> x;\n  return 0;\n}');
+    expect(cinRes.ok).toBe(false);
+    expect(cinRes.errorLine).toBe(3);
+    expect(cinRes.error).toMatch(/line 3.*cin/i);
+
+    const scannerRes = runCase(
+      'java',
+      'public class App {\n  public static void main(String[] a) {\n    Scanner sc = new Scanner(System.in);\n  }\n}'
+    );
+    expect(scannerRes.ok).toBe(false);
+    expect(scannerRes.errorLine).toBe(3);
+    expect(scannerRes.error).toMatch(/line 3.*Scanner/i);
+
+    const macroRes = runCase('cpp', '#define SQ(x) ((x)*(x))\nint main() { return 0; }');
+    expect(macroRes.ok).toBe(false);
+    expect(macroRes.errorLine).toBe(1);
+    expect(macroRes.error).toMatch(/line 1.*macro/i);
+
+    const partialPy = runCase(
+      'py',
+      'print("flushed_before_err", end="")\nx = 1\nwhile True:\n    x += 1'
+    );
+    expect(partialPy.ok).toBe(false);
+    expect(partialPy.logs.some((l) => l.text.includes('flushed_before_err'))).toBe(true);
+  });
 });
